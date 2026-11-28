@@ -175,6 +175,13 @@ Não testado ainda contra o servidor real: precisa de um certificado A1 ICP-Bras
 - Executáveis publicados em GitHub Releases.
 
 
+## Web 0.1.7 — 28/11/2026
+
+- Cloudflare Web Analytics (sem cookie, sem banner) no `/sobre/` e no app web: um `<script defer>`
+  externo com o token do site, liberado na CSP (`script-src` e `connect-src`) e fora do portão
+  (o navegador busca direto na Cloudflare). Teste novo confere beacon e CSP e barra qualquer outro
+  script externo. Programa desktop sem mudança de funcionamento.
+
 ## 0.9.8 — 02/11/2026
 
 - **Empresa de teste (fictícia)**: menu *Teste* no desktop, cartão na página *Empresa* da web

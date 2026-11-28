@@ -31,7 +31,7 @@ test("/sobre/: JSON-LD valido (WebApplication + FAQPage) e igual ao FAQ visivel"
 });
 
 test("/sobre/: respeita a CSP (sem script executavel nem estilo embutido)", () => {
-  assert.doesNotMatch(html, /<script(?! type="application\/ld\+json")/);
+  assert.doesNotMatch(html, /<script(?! type="application\/ld\+json"| defer src="https:\/\/static\.cloudflareinsights\.com\/beacon\.min\.js")/);
   assert.doesNotMatch(html, /<style|style="/);
   assert.doesNotMatch(html, / on\w+="/);
   for (const m of html.matchAll(/(?:href|src)="(\/[^"]*)"/g)) {
@@ -46,4 +46,31 @@ test("robots.txt e sitemap.xml", () => {
   assert.match(robots, /^Sitemap: https:\/\/nfse\.biazin\.com\.br\/sitemap\.xml$/m);
   const locs = [...ler("../public/sitemap.xml").matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]);
   assert.deepEqual(locs, ["https://nfse.biazin.com.br/sobre/"]);
+});
+
+// Cloudflare Web Analytics (sem cookie): unico script externo permitido, e a CSP do netlify.toml o libera.
+const BEACON = /<script defer src="https:\/\/static\.cloudflareinsights\.com\/beacon\.min\.js" data-cf-beacon='\{"token": "[0-9a-f]{32}"\}'><\/script>/g;
+
+test("beacon do Cloudflare Web Analytics em todas as paginas publicas, e nenhum outro script externo", () => {
+  const paginas = { "index.html": ler("../index.html"), "public/sobre/index.html": html };
+  const tokens = new Set();
+  for (const [nome, pagina] of Object.entries(paginas)) {
+    const beacons = pagina.match(BEACON) ?? [];
+    assert.equal(beacons.length, 1, `${nome}: esperado 1 beacon`);
+    tokens.add(/"token": "([0-9a-f]{32})"/.exec(beacons[0])[1]);
+    const externos = [...pagina.matchAll(/<script[^>]*\ssrc="(https?:)?\/\/([^"\/]+)/g)].map((m) => m[2]);
+    assert.deepEqual(externos, ["static.cloudflareinsights.com"], `${nome}: script externo inesperado`);
+  }
+  assert.equal(tokens.size, 1, "as paginas usam tokens diferentes");
+});
+
+test("CSP do netlify.toml libera o beacon e nada alem dele", () => {
+  const toml = ler("../netlify.toml");
+  const csp = /Content-Security-Policy = "([^"]+)"/.exec(toml)[1];
+  assert.match(csp, /script-src 'self' https:\/\/static\.cloudflareinsights\.com(;|$)/);
+  assert.match(csp, /connect-src 'self' https:\/\/cloudflareinsights\.com(;|$)/);
+  assert.match(csp, /default-src 'self'/);
+  assert.doesNotMatch(csp, /unsafe-inline|unsafe-eval/);
+  const hosts = [...csp.matchAll(/https?:\/\/[^\s;]+/g)].map((m) => m[0]).sort();
+  assert.deepEqual(hosts, ["https://cloudflareinsights.com", "https://static.cloudflareinsights.com"]);
 });
