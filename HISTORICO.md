@@ -182,6 +182,14 @@ Não testado ainda contra o servidor real: precisa de um certificado A1 ICP-Bras
   (o navegador busca direto na Cloudflare). Teste novo confere beacon e CSP e barra qualquer outro
   script externo. Programa desktop sem mudança de funcionamento.
 
+## 0.9.9 — 01/12/2026
+
+- **Instabilidade do sistema nacional com mensagem clara**: HTTP 5xx, excesso de requisições ou o
+  "E999 - Erro não catalogado" do ADN agora aparecem como "O sistema nacional da NFS-e está
+  instável... nada foi perdido, tente em alguns minutos" (desktop e web), com o código técnico no
+  fim para citar. Ao emitir, E999 deixa a nota "indefinida" (o Reconsultar resolve) em vez de
+  "rejeitada", e o histórico da nota traz uma linha curta no lugar do JSON cru.
+
 ## 0.9.8 — 02/11/2026
 
 - **Empresa de teste (fictícia)**: menu *Teste* no desktop, cartão na página *Empresa* da web

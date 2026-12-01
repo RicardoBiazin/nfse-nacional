@@ -54,6 +54,28 @@ class ErroApi(Exception):
         detalhe = "; ".join(str(m) for m in mensagens) or corpo[:500] or "sem detalhes"
         super().__init__(f"HTTP {status}: {detalhe}")
 
+    @property
+    def fora_do_ar(self) -> bool:
+        """Falha do próprio sistema nacional, não do pedido: 5xx, excesso de requisições ou o
+        "E999 - Erro não catalogado" que o ADN devolve (HTTP 400) quando está instável."""
+        return self.status >= 500 or self.status == 429 or any(
+            m.codigo.upper() == "E999" or "não catalogado" in m.descricao.lower()
+            for m in self.mensagens)
+
+    def resumo(self) -> str:
+        """Uma linha para o histórico da nota ou para log."""
+        cod = next((m.codigo for m in self.mensagens if m.codigo), "")
+        return f"Sistema nacional instável (HTTP {self.status}{' ' + cod if cod else ''})"
+
+    def amigavel(self) -> str:
+        """Texto para a tela quando `fora_do_ar`; o código técnico fica no fim, para citar."""
+        tecnico = "; ".join(str(m) for m in self.mensagens) or self.corpo[:120].strip()
+        return ("O sistema nacional da NFS-e está instável neste momento. O problema é do servidor "
+                "do governo, não do seu cadastro nem do certificado, e nada foi perdido.\n\n"
+                "Espere alguns minutos e tente de novo. Se estiver emitindo, a nota fica como "
+                "\"indefinida\" e o botão Reconsultar resolve depois.\n\n"
+                f"Detalhe técnico: HTTP {self.status}" + (f" - {tecnico}" if tecnico else ""))
+
 
 def campo(d: dict, *nomes, padrao=None):
     """Lê um campo ignorando maiúsculas (Sefin usa camelCase, ADN usa PascalCase)."""

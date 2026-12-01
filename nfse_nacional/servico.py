@@ -340,8 +340,8 @@ class Emissor:
         try:
             resp = self.sefin.emitir(xml)
         except ErroApi as erro:
-            if erro.status >= 500:
-                return self._recuperar(nota_id, id_dps, str(erro))
+            if erro.fora_do_ar:
+                return self._recuperar(nota_id, id_dps, erro.resumo())
             self.banco.atualizar_nota(nota_id, situacao="rejeitada", mensagem=str(erro))
             return Resultado(nota_id, "rejeitada", mensagem=str(erro))
         except requests.RequestException as erro:
@@ -364,7 +364,8 @@ class Emissor:
             if chave:
                 return self._autorizar(nota_id, self.sefin.consultar_nfse(chave), chave)
         except (ErroApi, requests.RequestException) as erro:
-            motivo = f"{motivo} | consulta da DPS falhou: {erro}"
+            falha = erro.resumo() if isinstance(erro, ErroApi) and erro.fora_do_ar else str(erro)
+            motivo = f"{motivo} | consulta da DPS falhou: {falha}"
         self.banco.atualizar_nota(nota_id, situacao="indefinida", mensagem=motivo)
         return Resultado(nota_id, "indefinida", mensagem=motivo)
 

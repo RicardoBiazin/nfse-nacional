@@ -65,6 +65,8 @@ def texto_erro(erro: Exception) -> str:
     if isinstance(erro, ErroValidacao):
         return "Corrija antes de enviar:\n\n• " + "\n• ".join(erro.erros)
     if isinstance(erro, ErroApi):
+        if erro.fora_do_ar:
+            return erro.amigavel()
         if erro.mensagens:
             return f"O sistema nacional recusou (HTTP {erro.status}):\n\n• " + \
                 "\n• ".join(str(m) for m in erro.mensagens)

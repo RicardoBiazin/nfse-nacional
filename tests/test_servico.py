@@ -312,3 +312,25 @@ def test_ligacao_recuperada_das_notas_antigas(tmp_path):
     b2 = Banco(tmp_path / "antigo.db")
     assert [t.nome for t in b2.tomadores(empresa_id=e.id)] == ["CLIENTE"]
     b2.fechar()
+
+
+def test_sistema_nacional_instavel_vira_mensagem_amigavel(banco, empresa, certificado):
+    from nfse_nacional.cliente_http import ErroApi, Mensagem
+    from nfse_nacional.interface.comum import texto_erro
+    from nfse_nacional.web.app import texto_erro as texto_web
+    e999 = ErroApi(400, [Mensagem("E999", "Erro não catalogado", "0601")], "{}")
+    e500 = ErroApi(500, [], '{"message": "An error has occurred."}')
+    recusa = ErroApi(400, [Mensagem("E0312", "Código de tributação nacional inexistente")], "{}")
+    assert e999.fora_do_ar and e500.fora_do_ar and not recusa.fora_do_ar
+    for texto in (texto_erro(e999), texto_erro(e500), texto_web(e999)):
+        assert "instável" in texto and "nada foi perdido" in texto
+    assert "E999" in texto_erro(e999)                       # código técnico fica para citar
+    assert "instável" not in texto_erro(recusa) and "E0312" in texto_erro(recusa)
+
+    # E999 ao emitir não vira "rejeitada": a nota fica indefinida e o Reconsultar resolve.
+    s = SessaoFalsa()
+    s.rota("POST", r"/nfse$", lambda u, k: resposta(400, {"Erros": [
+        {"Codigo": "E999", "Descricao": "Erro não catalogado", "Complemento": "0601"}]}))
+    s.rota("GET", r"/dps/", lambda u, k: resposta(500, {}))
+    r = Emissor(banco, empresa, certificado, sessao=s).emitir(dados())
+    assert r.situacao == "indefinida" and "instável" in r.mensagem and "{" not in r.mensagem
