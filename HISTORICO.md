@@ -182,6 +182,11 @@ Não testado ainda contra o servidor real: precisa de um certificado A1 ICP-Bras
   (o navegador busca direto na Cloudflare). Teste novo confere beacon e CSP e barra qualquer outro
   script externo. Programa desktop sem mudança de funcionamento.
 
+## 0.9.10 — 01/12/2026
+
+- **Sobre** do desktop mostra "Criado por Ricardo Biazin", o link do projeto no GitHub, o site
+  biazin.com.br e a licença (AGPL-3.0); o rodapé da versão web interna traz os mesmos links.
+
 ## 0.9.9 — 01/12/2026
 
 - **Instabilidade do sistema nacional com mensagem clara**: HTTP 5xx, excesso de requisições ou o

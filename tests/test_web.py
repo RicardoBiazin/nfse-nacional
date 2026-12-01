@@ -277,3 +277,8 @@ def test_empresa_de_teste_pela_web(ctx):
     assert "EMPRESA DE TESTE (fictícia)" in r.text
     c.post("/empresa/teste", data={"csrf": _csrf(r.text), "acao": "remover"})
     assert "EMPRESA DE TESTE (fictícia)" not in c.get("/empresa").text
+
+
+def test_rodape_da_web_tem_criador_e_projeto(ctx):
+    html = ctx[0].get("/login").text
+    assert "Ricardo Biazin" in html and "github.com/RicardoBiazin/nfse-nacional" in html

@@ -46,7 +46,7 @@
   {% if erro_flash %}<div class="flash erro">{{ erro_flash }}</div>{% endif %}
   {% block conteudo %}{% endblock %}
 </main>
-<footer class="mini" style="text-align:center;margin:20px 0">NFS-e Nacional {{ VERSAO }} · uso interno ·
+<footer class="mini" style="text-align:center;margin:20px 0">NFS-e Nacional {{ VERSAO }} · uso interno · criado por <a href="https://biazin.com.br/" target="_blank" rel="noopener">Ricardo Biazin</a> · <a href="https://github.com/RicardoBiazin/nfse-nacional" target="_blank" rel="noopener">projeto</a> ·
   <label for="tema" style="display:inline;font-size:inherit">Tema</label>
   <select id="tema" style="width:auto;padding:2px 6px" onchange="location.href='/tema?nome=' + this.value + '&voltar=' + encodeURIComponent(location.pathname + location.search)">
     <option value="" {{ 'selected' if not tema }}>Do sistema</option>

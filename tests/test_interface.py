@@ -391,3 +391,13 @@ def test_menu_cria_e_remove_empresa_de_teste(janela, monkeypatch):
     assert janela.aba_notas.tabela.rowCount() >= 0
     janela._remover_empresa_teste()
     assert janela.banco.empresa_por_cnpj(demo.CNPJ_TESTE) is None
+
+
+def test_sobre_mostra_criador_e_link_do_projeto(janela, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox as Caixa
+    vistos = {}
+    monkeypatch.setattr(Caixa, "exec", lambda self: vistos.update(texto=self.text()) or 0)
+    janela._sobre()
+    assert "Criado por <b>Ricardo Biazin</b>" in vistos["texto"]
+    assert "https://github.com/RicardoBiazin/nfse-nacional" in vistos["texto"]
+    assert "https://biazin.com.br/" in vistos["texto"]

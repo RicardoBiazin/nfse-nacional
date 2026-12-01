@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sys
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QActionGroup, QIcon
 from PySide6.QtWidgets import (QApplication, QComboBox, QHBoxLayout, QLabel,
                                QMainWindow, QMessageBox, QPushButton, QTabWidget,
@@ -17,6 +18,10 @@ from .aba_notas import AbaNotas
 from . import temas
 from .comum import mostrar_erro
 from .dialogo_empresa import DialogoEmpresa
+
+AUTOR = "Ricardo Biazin"
+SITE_AUTOR = "https://biazin.com.br/"
+URL_PROJETO = "https://github.com/RicardoBiazin/nfse-nacional"
 
 
 class Janela(QMainWindow):
@@ -54,9 +59,7 @@ class Janela(QMainWindow):
         self.setCentralWidget(central)
 
         sobre = QAction("Sobre", self)
-        sobre.triggered.connect(lambda: QMessageBox.about(
-            self, "Sobre", f"NFS-e Nacional {VERSAO}\n\nEmissão (Sefin Nacional) e consulta (ADN) "
-            "da NFS-e Padrão Nacional.\nLeiaute DPS 1.01."))
+        sobre.triggered.connect(self._sobre)
         menu_tema = self.menuBar().addMenu("Tema")
         grupo = QActionGroup(self)
         atual = temas.tema_salvo()
@@ -103,8 +106,14 @@ class Janela(QMainWindow):
         caixa = QMessageBox(self)
         caixa.setWindowTitle("Sobre")
         caixa.setIconPixmap(icone().pixmap(72, 72))
-        caixa.setText(f"<b>NFS-e Nacional {VERSAO}</b><br><br>Emissão (Sefin Nacional) e consulta (ADN) "
-                      "da NFS-e Padrão Nacional.<br>Leiaute DPS 1.01 · DANFSe conforme NT 008/2026.")
+        caixa.setTextFormat(Qt.TextFormat.RichText)
+        caixa.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+        caixa.setText(
+            f"<b>NFS-e Nacional {VERSAO}</b><br><br>Emissão (Sefin Nacional) e consulta (ADN) "
+            "da NFS-e Padrão Nacional.<br>Leiaute DPS 1.01 · DANFSe conforme NT 008/2026.<br><br>"
+            f"Criado por <b>{AUTOR}</b> · <a href=\"{SITE_AUTOR}\">biazin.com.br</a><br>"
+            f"Projeto: <a href=\"{URL_PROJETO}\">{URL_PROJETO}</a><br>"
+            "Código aberto, licença AGPL-3.0.")
         caixa.exec()
 
     # ------------------------------------------------------------ empresas
