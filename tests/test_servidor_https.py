@@ -32,7 +32,7 @@ def test_cadeia_valida_e_servidor_tls(tmp_path):
         c, _ = l.accept()
         try:
             srv.wrap_socket(c, server_side=True).close()
-        except ssl.SSLError:
+        except OSError:                                   # inclui ssl.SSLError; o cliente já conferiu
             pass
     th = threading.Thread(target=aceitar, daemon=True); th.start()
     with socket.create_connection(("127.0.0.1", porta)) as s:
@@ -84,3 +84,66 @@ def test_rota_publica_da_ac(tmp_path):
     finally:
         cofre.usar_keyring()
         b.fechar()
+
+
+def test_ac_so_vale_para_a_rede_interna(tmp_path):
+    crt, _ = servidor.certificado_https(tmp_path)
+    ac = x509.load_pem_x509_certificates(crt.read_bytes())[1]
+    limites = ac.extensions.get_extension_for_class(x509.NameConstraints)
+    assert limites.critical
+    nomes = {n.value for n in limites.value.permitted_subtrees if isinstance(n, x509.DNSName)}
+    assert nomes == {n.lower() for n in servidor._nomes_e_ips()[0]}
+    redes = {str(n.value) for n in limites.value.permitted_subtrees if isinstance(n, x509.IPAddress)}
+    assert "0.0.0.0/0" not in redes and "192.168.0.0/16" in redes
+
+
+def test_chave_da_ac_antiga_e_cifrada_sem_trocar_a_ac(tmp_path):
+    """Até a 0.9.10 a chave ficava aberta em ca.key; os PCs já confiam na AC, que não pode mudar."""
+    from cryptography.hazmat.primitives import serialization
+    from nfse_nacional import dpapi
+    if not dpapi.disponivel():
+        pytest.skip("DPAPI")
+    servidor.certificado_https(tmp_path)
+    assert not (tmp_path / "ca.key").exists()
+    pem, ac = dpapi.decifrar((tmp_path / "ca.key.dpapi").read_bytes()), (tmp_path / "ca.crt").read_bytes()
+    assert b"PRIVATE KEY" in pem and b"PRIVATE KEY" not in (tmp_path / "ca.key.dpapi").read_bytes()
+    (tmp_path / "ca.key.dpapi").unlink(); (tmp_path / "ca.key").write_bytes(pem)      # pasta da 0.9.10
+    (tmp_path / "servidor.crt").unlink()
+    servidor.certificado_https(tmp_path)
+    assert (tmp_path / "ca.crt").read_bytes() == ac and not (tmp_path / "ca.key").exists()
+    assert serialization.load_pem_private_key(dpapi.decifrar((tmp_path / "ca.key.dpapi").read_bytes()), None)
+
+
+def test_confiar_sem_ac_nao_cria_uma(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(servidor.subprocess, "run", lambda *a, **k: pytest.fail("não pode instalar nada"))
+    assert servidor.confiar_neste_pc(tmp_path) == 1
+    assert not list(tmp_path.iterdir()) and "opção 1 ou 3" in capsys.readouterr().out
+
+
+def test_tarefa_agendada_sem_limite_de_72_horas():
+    from lxml import etree
+    raiz = etree.fromstring(servidor.xml_da_tarefa(8443).encode("utf-16"))
+    campo = lambda n: raiz.findtext(f".//{{*}}{n}")  # noqa: E731
+    assert campo("ExecutionTimeLimit") == "PT0S"
+    assert campo("DisallowStartIfOnBatteries") == campo("StopIfGoingOnBatteries") == "false"
+    assert campo("UserId") == "S-1-5-18" and campo("Arguments").endswith("rodar --porta 8443")
+
+
+def test_sincronizacao_automatica_pula_a_empresa_de_teste(tmp_path, monkeypatch):
+    from nfse_nacional import cofre, demo, servico
+    from nfse_nacional.banco import Banco, Empresa
+    b = Banco(tmp_path / "s.db")
+    b.salvar_empresa(Empresa(cnpj="11222333000181", razao="A"))
+    b.salvar_empresa(Empresa(cnpj=demo.CNPJ_TESTE, razao="T"))
+    feitas = []
+
+    class Falso:
+        falhas = []
+
+        def __init__(self, _b, e, *_a, **_k): self.e = e
+        def sincronizar(self): feitas.append(self.e.cnpj); return 0
+    monkeypatch.setattr(servico, "Emissor", Falso)
+    monkeypatch.setattr(cofre, "certificado_ativo", lambda *_a: None)
+    servidor.sincronizar_todas(b)
+    b.fechar()
+    assert feitas == ["11222333000181"]

@@ -62,6 +62,16 @@ class ErroApi(Exception):
             m.codigo.upper() == "E999" or "não catalogado" in m.descricao.lower()
             for m in self.mensagens)
 
+    @property
+    def dps_ja_existe(self) -> bool:
+        """E0014: já há NFS-e com este município + CNPJ + série + número de DPS."""
+        return any(m.codigo.upper() == "E0014" for m in self.mensagens)
+
+    @property
+    def sem_confirmacao(self) -> bool:
+        """Resposta de sucesso (2xx) sem a NFS-e nem código de erro: a nota pode ter sido gerada."""
+        return self.status < 400 and not any(m.codigo for m in self.mensagens)
+
     def resumo(self) -> str:
         """Uma linha para o histórico da nota ou para log."""
         cod = next((m.codigo for m in self.mensagens if m.codigo), "")

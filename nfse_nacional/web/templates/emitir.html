@@ -18,15 +18,24 @@
     {% if resultado.mensagem %}<br><span class="mini">Avisos: {{ resultado.mensagem }}</span>{% endif %}</div>
   {% elif resultado.situacao == 'rejeitada' %}
   <div class="flash erro"><strong>Rejeitada pelo sistema nacional.</strong> {{ resultado.mensagem }}</div>
-  {% else %}
+  {% elif resultado.situacao == 'pendente' %}
+  <div class="flash erro"><strong>Nota em processamento.</strong> O envio ainda não terminou: confira a situação na
+    <a href="/notas?ambiente={{ empresa.ambiente }}">lista de notas</a> em alguns segundos, antes de emitir de novo.</div>
+  {% elif resultado.situacao == 'indefinida' %}
   <div class="flash erro"><strong>Situação indefinida</strong> (sem confirmação do sistema nacional). Use "Reconsultar"
-    na lista de notas antes de emitir de novo. {{ resultado.mensagem }}</div>
+    na <a href="/notas?ambiente={{ empresa.ambiente }}">lista de notas</a> antes de emitir de novo. {{ resultado.mensagem }}</div>
+  {% else %}
+  <div class="flash erro">NFS-e nº {{ resultado.numero }}: {{ resultado.situacao }}. {{ resultado.mensagem }}</div>
   {% endif %}
 {% endif %}
 {% if erros %}<div class="flash erro"><strong>Corrija antes de enviar:</strong><ul>{% for x in erros %}<li>{{ x }}</li>{% endfor %}</ul></div>{% endif %}
 
+{% if fora %}<div class="flash erro"><strong>A nota original tem dados que esta tela não preenche. A nota nova sairá SEM:</strong>
+  <ul>{% for x in fora %}<li>{{ x }}</li>{% endfor %}</ul>Se algum deles for necessário, emita pelo portal nacional.</div>{% endif %}
+
 <form method="post" action="/emitir" id="form-emitir">
 <input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="ficha" value="{{ ficha }}">
 <div class="cartao">
   <h2>Tomador</h2>
   <div class="grade">
@@ -58,7 +67,7 @@
 <div class="cartao">
   <h2>Valores e ISSQN</h2>
   <div class="grade">
-    <div><label for="v_serv">Valor do serviço (R$)</label><input id="v_serv" name="v_serv" value="{{ f.get('v_serv', '') }}" placeholder="0,00" required inputmode="decimal"></div>
+    <div><label for="v_serv">Valor do serviço (R$)</label><input id="v_serv" name="v_serv" value="{{ f.get('v_serv', '') }}" placeholder="0,00" required inputmode="decimal"><span id="desc-v_serv"></span></div>
     <div><label for="v_desc">Desconto incondicionado</label><input id="v_desc" name="v_desc" value="{{ f.get('v_desc', '') }}" inputmode="decimal"></div>
     <div><label for="trib_issqn">Tributação do ISSQN</label>
       <select id="trib_issqn" name="trib_issqn" class="regra">
@@ -67,7 +76,7 @@
       </select></div>
     <div><label for="tp_ret_issqn">Retenção do ISSQN</label>
       <select id="tp_ret_issqn" name="tp_ret_issqn" class="regra">
-        {% for k, v in [('1','Não retido'),('2','Retido pelo tomador'),('3','Retido pelo intermediário')] %}
+        {% for k, v in [('1','Não retido'),('2','Retido pelo tomador')] %}
         <option value="{{ k }}" {{ 'selected' if f.get('tp_ret_issqn') == k }}>{{ v }}</option>{% endfor %}
       </select></div>
     <div id="bloco-aliquota">{% set valor = f.get('p_aliq', '') %}{% include "_aliquota.html" %}</div>
@@ -118,6 +127,35 @@
       }, 250);
     });
   });
+
+  // Mostra o valor como o servidor o entende e pede confirmação com ele, não com o texto digitado.
+  const vServ = document.getElementById('v_serv');
+  const lerValor = () => fetch('/fragmentos/valor?' + new URLSearchParams({valor: vServ.value})).then(r => r.text())
+    .then(h => { const alvo = document.getElementById('desc-v_serv'); alvo.innerHTML = h;
+                 return (alvo.querySelector('[data-valor]') || {dataset: {}}).dataset.valor; });
+  let esperaValor;
+  vServ.addEventListener('input', () => { clearTimeout(esperaValor); esperaValor = setTimeout(lerValor, 250); });
+  if (vServ.value) lerValor();
+  const formulario = document.getElementById('form-emitir');
+  let conferido = false;
+  formulario.addEventListener('submit', (ev) => {
+    const botao = ev.submitter;
+    if (!botao || botao.value !== 'emitir') return;
+    if (conferido) {                                     // já confirmado: segue e trava os botões
+      setTimeout(() => formulario.querySelectorAll('button').forEach(b => { b.disabled = true; }), 0);
+      botao.textContent = 'Enviando…';
+      return;
+    }
+    ev.preventDefault();
+    lerValor().then(valor => {
+      if (!valor) { vServ.focus(); return; }
+      const nome = (document.getElementById('t_nome') || {}).value || 'tomador não identificado';
+      if (!confirm('Emitir NFS-e de R$ ' + valor + ' para ' + nome + '?')) return;
+      conferido = true;
+      formulario.requestSubmit(botao);
+    }).catch(() => alert('Sem resposta do servidor. Confira a conexão e tente de novo.'));
+  });
+  window.addEventListener('pageshow', (ev) => { if (ev.persisted) location.reload(); });   // voltou pelo histórico
   const busca = document.getElementById('busca-tomador');
   busca.addEventListener('change', () => {
     fetch('/fragmentos/tomador?' + new URLSearchParams({busca: busca.value}))

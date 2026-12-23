@@ -14,6 +14,7 @@ from .. import cofre, email_nfse
 from ..banco import Banco, ConfigEmail, Empresa
 from ..certificado import Certificado, SenhaCertificadoIncorreta
 from ..dps import so_digitos
+from ..servico import percentual_do_cadastro
 from .comum import CampoCodigo, em_segundo_plano, mostrar_erro
 
 OP_SIMP_NAC = [("1", "Não optante"), ("2", "MEI"), ("3", "Simples Nacional ME/EPP")]
@@ -69,8 +70,10 @@ class DialogoEmpresa(QDialog):
         self.serie = QLineEdit(self.e.serie); self.serie.setPlaceholderText("1 a 49999 (70000+ é a série do portal)")
         self.proximo = QSpinBox(); self.proximo.setRange(1, 999_999_999)
         self.ambiente = combo(AMBIENTES, self.e.ambiente)
-        if self.e.id:
-            self.proximo.setValue(banco.proximo_numero(self.e.id, self.e.ambiente, self.e.serie))
+        self._mostrar_proximo()
+        # O próximo número é de cada par ambiente + série: trocar um deles mostra o do novo par.
+        self.ambiente.currentIndexChanged.connect(self._mostrar_proximo)
+        self.serie.editingFinished.connect(self._mostrar_proximo)
         self.rot_cert = QLabel()
         bt_cert = QPushButton("Certificados…")
         bt_cert.clicked.connect(lambda: abas.setCurrentIndex(abas.count() - 1))
@@ -217,6 +220,14 @@ class DialogoEmpresa(QDialog):
         botoes.rejected.connect(self.reject)
         lay = QVBoxLayout(self); lay.addWidget(abas); lay.addWidget(botoes)
 
+    def _mostrar_proximo(self, *_):
+        par = (self.ambiente.currentData(), so_digitos(self.serie.text()) or "1")
+        if par == getattr(self, "_par_numeracao", None):
+            return                              # nada mudou: mantém o que a pessoa digitou
+        self._par_numeracao = par
+        self._proximo_mostrado = self.banco.proximo_numero(self.e.id, *par) if self.e.id else 1
+        self.proximo.setValue(self._proximo_mostrado)
+
     # ------------------------------------------------------------ certificados
     def _recarregar_certs(self):
         self._linhas_cert = self.banco.certificados(self.e.id) if self.e.id else []
@@ -317,7 +328,11 @@ class DialogoEmpresa(QDialog):
             QMessageBox.information(self, "Convênio", "Importe o certificado e informe o município antes.")
             return
         from ..servico import Emissor
-        e = self._coletar()
+        try:
+            e = self._coletar()
+        except ValueError as erro:
+            QMessageBox.warning(self, "Convênio", str(erro))
+            return
 
         def consultar():
             cert = cofre.certificado_ativo(self.banco, e)
@@ -337,7 +352,13 @@ class DialogoEmpresa(QDialog):
         em_segundo_plano(consultar, pronto, lambda erro: mostrar_erro(self, erro, "Convênio"))
 
     def _coletar(self) -> Empresa:
+        """Cadastro com o que está na tela. ValueError se algum percentual não for número."""
+        percentuais = {campo: percentual_do_cadastro(campo, w.text()) for campo, w in (
+            ("p_aliq", self.p_aliq), ("p_tot_fed", self.p_fed), ("p_tot_est", self.p_est),
+            ("p_tot_mun", self.p_mun), ("p_tot_sn", self.p_sn))}
         e = self.e
+        for campo, valor in percentuais.items():
+            setattr(e, campo, valor)
         e.cnpj = so_digitos(self.cnpj.text())
         e.razao = self.razao.text().strip()
         e.im = self.im.text().strip()
@@ -350,11 +371,6 @@ class DialogoEmpresa(QDialog):
         e.reg_ap_trib_sn = self.reg_ap.currentData() if e.op_simp_nac == "3" else ""
         e.reg_esp_trib = self.reg_esp.currentData()
         e.convenio_ativo = self.convenio.currentData()
-        e.p_aliq = self.p_aliq.text().strip().replace(",", ".")
-        e.p_tot_fed = self.p_fed.text().strip().replace(",", ".") or "0"
-        e.p_tot_est = self.p_est.text().strip().replace(",", ".") or "0"
-        e.p_tot_mun = self.p_mun.text().strip().replace(",", ".") or "0"
-        e.p_tot_sn = self.p_sn.text().strip().replace(",", ".") or "0"
         e.c_trib_nac = so_digitos(self.c_trib_nac.text())
         e.c_trib_mun = so_digitos(self.c_trib_mun.text())
         e.c_nbs = so_digitos(self.c_nbs.text())
@@ -466,11 +482,17 @@ class DialogoEmpresa(QDialog):
                      (self.reg_ap, e.reg_ap_trib_sn), (self.reg_esp, e.reg_esp_trib),
                      (self.convenio, e.convenio_ativo)):
             sel(c, v)
-        self.proximo.setValue(self.banco.proximo_numero(e.id, e.ambiente, e.serie))
+        self._par_numeracao = None
+        self._mostrar_proximo()
         self._recarregar_certs()
 
     def _salvar(self):
-        e = self._coletar()
+        self._mostrar_proximo()                 # série digitada e salva com Enter, sem sair do campo
+        try:
+            e = self._coletar()
+        except ValueError as erro:
+            QMessageBox.warning(self, "Empresa", str(erro))
+            return
         problema = self._validar_email(self._coletar_email(0))
         if problema:
             QMessageBox.warning(self, "Empresa", problema)
@@ -487,13 +509,14 @@ class DialogoEmpresa(QDialog):
             if r != QMessageBox.StandardButton.Yes:
                 return
         salva = self.banco.salvar_empresa(e)
-        atual = self.banco.proximo_numero(salva.id, salva.ambiente, salva.serie)
-        if self.proximo.value() < atual and self.e.id and QMessageBox.question(
-                self, "Numeração", f"Voltar a numeração para {self.proximo.value()}? "
-                f"Números já usados serão rejeitados pela Sefin.") != QMessageBox.StandardButton.Yes:
-            self.proximo.setValue(atual)
-        if self.proximo.value() != atual:
-            self.banco.definir_proximo_numero(salva.id, salva.ambiente, salva.serie, self.proximo.value())
+        # Só mexe na numeração se a pessoa mudou o campo: gravar o que estava na tela desfaria os
+        # números usados desde que ela foi aberta.
+        novo, atual = self.proximo.value(), self.banco.proximo_numero(salva.id, salva.ambiente, salva.serie)
+        if novo not in (self._proximo_mostrado, atual) and (novo > atual or QMessageBox.question(
+                self, "Numeração", f"Voltar a numeração de {atual} para {novo}? "
+                "Os números que já têm nota neste programa serão pulados; os usados em outro sistema "
+                "serão rejeitados pela Sefin.") == QMessageBox.StandardButton.Yes):
+            self.banco.definir_proximo_numero(salva.id, salva.ambiente, salva.serie, novo)
         self.banco.salvar_config_email(self._coletar_email(salva.id))
         if self.smtp_senha.text():
             email_nfse.guardar_senha_smtp(salva.id, self.smtp_senha.text())

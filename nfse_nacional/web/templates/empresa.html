@@ -31,7 +31,10 @@
     {{ campo('fone', 'Telefone', empresa.fone) }}
     {{ campo('email', 'E-mail', empresa.email) }}
     {{ campo('serie', 'Série da DPS', empresa.serie, '1 a 49999 (70000+ é do portal)') }}
-    {{ campo('proximo', 'Próximo nº da DPS', prox, '', 'number') }}
+    <div><label for="proximo">Próximo nº da DPS</label>
+      <input id="proximo" name="proximo" type="number" min="1" value="{{ prox }}" {{ '' if pode('admin') else 'disabled' }}>
+      <input type="hidden" name="proximo_mostrado" value="{{ prox }}">
+      <span class="desc">da série e do ambiente salvos; mude só se já emitiu por outro sistema</span></div>
     {{ escolha('ambiente', 'Ambiente de emissão', empresa.ambiente, [('producao_restrita','Produção Restrita (testes)'),('producao','PRODUÇÃO (vale imposto)')]) }}
   </div>
   {% if pode('admin') and empresa.ambiente != 'producao' %}

@@ -12,10 +12,12 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QCompleter, QDateEdit,
 
 from ..banco import Banco, Tomador
 from ..dps import so_digitos
-from ..servico import DadosNota, Emissor, dados_de_xml
-from .comum import CampoCodigo, em_segundo_plano, moeda, mostrar_erro, para_decimal
+from ..servico import DadosNota, Emissor, dados_de_xml, perdas_ao_duplicar
+from ..valores import ler_percentual, ler_valor
+from .comum import CampoCodigo, em_segundo_plano, moeda, mostrar_erro
 
-RETENCAO = [("1", "Não retido"), ("2", "Retido pelo tomador"), ("3", "Retido pelo intermediário")]
+# "3 - Retido pelo intermediário" fica de fora: a tela não tem os dados do intermediário.
+RETENCAO = [("1", "Não retido"), ("2", "Retido pelo tomador")]
 TRIB_ISSQN = [("1", "Operação tributável"), ("2", "Imunidade"), ("3", "Exportação de serviço"),
               ("4", "Não incidência")]
 
@@ -208,15 +210,17 @@ class AbaEmitir(QWidget):
         self.carregar(dados_de_xml(nota["nfse_xml"] or nota["dps_xml"]))
 
     def carregar(self, d: DadosNota):
-        """Preenche o formulário com os dados de uma nota existente (competência = hoje)."""
-        if d.tomador:
-            t = d.tomador
-            for w, v in ((self.t_doc, t.documento), (self.t_nome, t.nome), (self.t_im, t.im),
-                         (self.t_email, t.email), (self.t_fone, t.fone), (self.t_cmun, t.c_mun),
-                         (self.t_cep, t.cep), (self.t_lgr, t.logradouro), (self.t_nro, t.numero),
-                         (self.t_cpl, t.complemento), (self.t_bairro, t.bairro)):
-                w.setText(v or "")
-            self._cep_consultado = so_digitos(t.cep)
+        """Preenche o formulário com os dados de uma nota existente (competência = hoje).
+        Nota sem tomador limpa os campos: o cliente que estava na tela não pode sobrar."""
+        t = d.tomador or Tomador(documento="")
+        for w, v in ((self.t_doc, t.documento), (self.t_nome, t.nome), (self.t_im, t.im),
+                     (self.t_email, t.email), (self.t_fone, t.fone), (self.t_cmun, t.c_mun),
+                     (self.t_cep, t.cep), (self.t_lgr, t.logradouro), (self.t_nro, t.numero),
+                     (self.t_cpl, t.complemento), (self.t_bairro, t.bairro)):
+            w.setText(v or "")
+        self._cep_consultado = so_digitos(t.cep)
+        self.busca_tom.setCurrentIndex(-1)
+        self.busca_tom.setEditText("")
         self.descricao.setPlainText(d.descricao)
         self.c_trib_nac.setText(d.c_trib_nac)
         self.c_trib_mun.setText(d.c_trib_mun)
@@ -225,11 +229,18 @@ class AbaEmitir(QWidget):
         self.info.setText(d.info_complementar)
         self.v_serv.setText(moeda(d.v_serv))
         self.v_desc.setText(moeda(d.v_desc_incond) if d.v_desc_incond else "")
-        self.p_aliq.setText(moeda(d.p_aliq) if d.p_aliq is not None else "")
-        self._regra_aliquota()
+        # Tributação e retenção antes da alíquota: a regra limpa o campo quando ela é proibida.
         self.trib.setCurrentIndex(max(self.trib.findData(d.trib_issqn), 0))
         self.ret.setCurrentIndex(max(self.ret.findData(d.tp_ret_issqn), 0))
+        self.p_aliq.setText(moeda(d.p_aliq) if d.p_aliq is not None else "")
+        self._regra_aliquota()
         self.compet.setDate(QDate.currentDate())
+        fora = perdas_ao_duplicar(d)
+        if fora:
+            QMessageBox.warning(
+                self, "Duplicar nota",
+                "A nota original tem dados que esta tela não preenche. A nota nova sairá SEM:\n\n• "
+                + "\n• ".join(fora) + "\n\nSe algum deles for necessário, emita pelo portal nacional.")
 
     def _carregar_tomador(self):
         t = self.banco.tomador(so_digitos(self.t_doc.text()))
@@ -373,14 +384,14 @@ class AbaEmitir(QWidget):
                 c_mun=so_digitos(self.t_cmun.text()), cep=so_digitos(self.t_cep.text()),
                 logradouro=self.t_lgr.text().strip(), numero=self.t_nro.text().strip(),
                 complemento=self.t_cpl.text().strip(), bairro=self.t_bairro.text().strip())
-        v = para_decimal(self.v_serv.text())
+        v = ler_valor(self.v_serv.text())
         if v is None:
             raise ValueError("Informe o valor do serviço.")
         descricao = self.descricao.toPlainText().strip()
         if not descricao:
             raise ValueError("Informe a descrição do serviço.")
         q = self.compet.date()
-        p_aliq = para_decimal(self.p_aliq.text())
+        p_aliq = ler_percentual(self.p_aliq.text(), "Alíquota ISS")
         return DadosNota(
             descricao=descricao, v_serv=v, tomador=tomador,
             d_compet=dt.date(q.year(), q.month(), q.day()),
@@ -389,9 +400,10 @@ class AbaEmitir(QWidget):
             c_nbs=so_digitos(self.c_nbs.text()), c_loc_prestacao=so_digitos(self.c_loc.text()),
             p_aliq=p_aliq, usar_aliquota_padrao=p_aliq is None,
             tp_ret_issqn=self.ret.currentData(), trib_issqn=self.trib.currentData(),
-            v_desc_incond=para_decimal(self.v_desc.text()),
+            v_desc_incond=ler_valor(self.v_desc.text()),
             info_complementar=self.info.text().strip(), incluir_ibscbs=self.ibs.isChecked(),
-            p_tot_trib_sn=para_decimal(self.p_sn.text()) if not self.p_sn.isHidden() else None)
+            p_tot_trib_sn=(ler_percentual(self.p_sn.text(), "Tributos aprox. Simples")
+                           if not self.p_sn.isHidden() else None))
 
     def _simular(self):
         em = self.obter_emissor()
@@ -421,8 +433,10 @@ class AbaEmitir(QWidget):
             mostrar_erro(self, erro, "Emissão")
             return
         producao = em.empresa.ambiente == "producao"
-        texto = (f"Emitir NFS-e de R$ {self.v_serv.text()} para "
-                 f"{d.tomador.nome if d.tomador else 'tomador não identificado'}?")
+        # O valor lido, não o digitado: é aqui que a pessoa percebe um engano de vírgula.
+        texto = (f"Emitir NFS-e de R$ {moeda(d.v_serv)}"
+                 + (f" (desconto de R$ {moeda(d.v_desc_incond)})" if d.v_desc_incond else "")
+                 + f" para {d.tomador.nome if d.tomador else 'tomador não identificado'}?")
         if producao:
             texto += "\n\nAMBIENTE DE PRODUÇÃO: a nota terá valor fiscal."
         if QMessageBox.question(self, "Emitir", texto) != QMessageBox.StandardButton.Yes:
@@ -441,7 +455,7 @@ class AbaEmitir(QWidget):
                     novo = f"{d.p_tot_trib_sn:.2f}"
                     if novo != em.empresa.p_tot_sn:
                         em.empresa.p_tot_sn = novo
-                        self.banco.salvar_empresa(em.empresa)
+                        self.banco.atualizar_empresa(em.empresa.id, p_tot_sn=novo)
                 QMessageBox.information(self, "NFS-e autorizada",
                                         f"NFS-e nº {r.numero}\nChave: {r.chave}"
                                         + (f"\n\nAvisos: {r.mensagem}" if r.mensagem else ""))

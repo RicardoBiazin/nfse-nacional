@@ -56,7 +56,7 @@ no Netlify (30/10/2026): o endereço antigo redireciona (301) ao oficial.
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\pip install -r requirements-dev.txt
+.\.venv\Scripts\pip install -r requirements-lock.txt   # versões exatas (requirements-dev.txt = mínimas)
 .\.venv\Scripts\python main.py            # interface
 .\.venv\Scripts\python -m pytest -q       # testes (sem rede)
 ```
@@ -113,10 +113,15 @@ O formato do `nota.json` está no topo de [nfse_nacional/cli.py](nfse_nacional/c
 
 ## Emissão idempotente
 
-A nota é gravada como `pendente` (com a DPS assinada) **antes** do envio. Se a conexão cair ou a
-Sefin responder 5xx, o app consulta `GET /dps/{id}`; achando a NFS-e, baixa e marca `autorizada`,
-senão marca `indefinida`. **Reconsultar** resolve depois e só reenvia a mesma DPS (mesmo número)
-se a Sefin confirmar que ela não existe. Número de DPS reservado nunca é reutilizado.
+A nota é gravada como `pendente` (com a DPS assinada) **antes** do envio. Se a conexão cair, a
+Sefin responder 5xx, disser que a DPS já existe (E0014) ou responder sucesso sem a NFS-e, o app
+consulta `GET /dps/{id}`; achando a NFS-e, confere se ela veio da mesma DPS (emissão, valor e
+tomador), baixa e marca `autorizada`, senão marca `indefinida`. **Reconsultar** resolve depois e só
+reenvia a mesma DPS (mesmo número) se a Sefin confirmar que ela não existe. Número de DPS que já
+tem nota no banco é pulado, mesmo que a numeração seja recuada no cadastro.
+
+Na versão de rede, cada formulário leva uma ficha de uso único: clique duplo, F5 ou Voltar + Emitir
+mostram a nota do primeiro envio em vez de emitir outra.
 
 ## Detalhes técnicos que custaram descobrir
 
@@ -133,9 +138,9 @@ se a Sefin confirmar que ela não existe. Número de DPS reservado nunca é reut
 
 ## Pendências
 
-- Emissão em produção real ainda não feita pelo app (Produção Restrita testada com A1 real).
+- Leiaute **1.02** (NT 009) com CNPJ alfanumérico: o programa ainda emite e valida no 1.01.
 - Substituição de NFS-e pela interface (o modelo `DPS.ch_substituida` já existe).
-- (feito na 0.1.2) Campos JSON do ADN confirmados com o servidor real.
+- Tomador estrangeiro, intermediário, obra e retenções federais não têm campo na tela.
 
 ## Referências
 
@@ -166,6 +171,16 @@ certificados, usuários, auditoria). Variáveis: `NFSE_SYNC_HORAS` (sincronizaç
 padrão 4), `NFSE_BACKUP_DESTINO` (pasta extra de backup, ex. no Google Drive),
 `NFSE_NACIONAL_DADOS` (pasta de dados). Remover: `NFSE_Servidor.exe remover-servico`.
 Senha de administrador esquecida: `NFSE_Servidor.exe criar-admin LOGIN` (no servidor, como admin).
+
+**Atualizar o servidor:** pare o serviço (opção 4 do `.bat`), troque o `.exe` e instale de novo (opção
+3). Quem instalou até a 0.9.10 precisa refazer a opção 3 uma vez: a tarefa antiga era encerrada pelo
+Windows depois de 72 horas.
+
+**Autoridade certificadora:** o servidor cria a própria (`https\ca.crt`), e cada PC passa a confiar
+nela. Desde a 0.9.11 ela só vale para o nome do servidor e endereços de rede interna, e a chave fica
+cifrada com DPAPI. A criada por versões anteriores continua em uso, sem esse limite; para trocá-la,
+pare o serviço, apague a pasta `C:\ProgramData\NFSE_Nacional\https`, inicie de novo e refaça o passo
+4 em todos os PCs (remova a antiga em `certmgr.msc`, "Autoridades de Certificação Raiz Confiáveis").
 
 ## Código de conduta
 

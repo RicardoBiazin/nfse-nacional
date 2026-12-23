@@ -331,6 +331,8 @@ def _ibscbs(pai, g: IBSCBS):
 def gerar_xml(dps: DPS) -> etree._Element:
     """Elemento <DPS> sem assinatura."""
     dh = dps.dh_emi or agora_brasilia()
+    if not dps.dh_emi and dps.d_compet and dh.date() < dps.d_compet <= agora_brasilia(0).date():
+        dh = agora_brasilia(0)      # logo após a meia-noite a margem cairia na véspera (E0015)
     compet = dps.d_compet or dh.date()
     raiz = etree.Element(f"{{{NS_NFSE}}}DPS", nsmap={None: NS_NFSE})
     raiz.set("versao", dps.versao)

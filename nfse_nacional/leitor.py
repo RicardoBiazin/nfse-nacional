@@ -104,6 +104,26 @@ def ler_evento(xml) -> ResumoEvento:
         dh_proc=_t(raiz, ".//n:infEvento/n:dhProc") or _t(inf_ped, "n:dhEvento"))
 
 
+def mesma_dps(dps_xml, nfse_xml) -> bool:
+    """A NFS-e foi gerada por esta DPS? O Id (série + número) não basta: o número pode já ter
+    sido usado por outra nota (outro sistema, numeração recuada). Compara também a data e hora
+    da emissão, o valor e o tomador."""
+    nossa = _parse(dps_xml).find(".//n:infDPS", N)
+    dela = _parse(nfse_xml).find(".//n:infDPS", N)
+    if nossa is None or dela is None:
+        return True                         # NFS-e sem a DPS dentro: não há o que comparar
+
+    def ident(inf):
+        return (inf.get("Id", ""), _t(inf, "n:dhEmi"), _t(inf, "n:valores/n:vServPrest/n:vServ"),
+                _doc(inf.find("n:toma", N)))
+    return ident(nossa) == ident(dela)
+
+
+def tipo_ambiente(xml) -> str:
+    """tpAmb da DPS dentro da NFS-e: "1" produção, "2" produção restrita, "" se não informado."""
+    return _t(_parse(xml), ".//n:infDPS/n:tpAmb")
+
+
 def chaves_em_pdf(pdf: bytes) -> list[str]:
     """Chaves de acesso (50 dígitos) encontradas no texto de um DANFSe em PDF."""
     import io

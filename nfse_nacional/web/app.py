@@ -15,7 +15,7 @@ import time
 import traceback
 import uuid
 import zipfile
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from pathlib import Path
 from typing import Callable
 
@@ -33,8 +33,9 @@ from ..certificado import Certificado, SenhaCertificadoIncorreta
 from ..cliente_http import ErroApi, sessao_mtls
 from ..dps import so_digitos
 from ..eventos import MOTIVOS_CANCELAMENTO
-from ..servico import (DadosNota, Emissor, ErroValidacao, dados_de_xml,
-                       tomadores_de_notas)
+from ..servico import (PERCENTUAIS, DadosNota, Emissor, ErroValidacao, Resultado, danfse_local,
+                       dados_de_xml, percentual_do_cadastro, perdas_ao_duplicar, tomadores_de_notas)
+from ..valores import ler_percentual, ler_valor, moeda
 from . import auth
 
 AQUI = Path(__file__).resolve().parent
@@ -98,23 +99,12 @@ def texto_erro(erro: Exception) -> str:
     return str(erro) or erro.__class__.__name__
 
 
-def _dec(texto: str | None) -> Decimal | None:
-    t = (texto or "").strip().replace("R$", "").replace(" ", "")
-    if not t:
-        return None
-    if "," in t:
-        t = t.replace(".", "").replace(",", ".")
-    try:
-        return Decimal(t)
-    except InvalidOperation:
-        raise ValueError(f"Valor inválido: {texto!r}") from None
-
-
-def moeda(v) -> str:
-    if v in (None, ""):
-        return ""
-    s = f"{Decimal(str(v)):,.2f}"
-    return s.replace(",", "X").replace(".", ",").replace("X", ".")
+def caminho_local(destino: str | None, padrao: str = "/notas") -> str:
+    """Destino de redirecionamento ou link vindo da URL: só caminho deste site."""
+    d = destino or ""
+    if not d.startswith("/") or d.startswith(("//", "/\\")) or any(ord(c) < 32 for c in d):
+        return padrao
+    return d
 
 
 def data_br(v: str | None) -> str:
@@ -167,7 +157,8 @@ def criar_app(banco: Banco | None = None, sessao_http: Callable[[Certificado], r
             s.clear()
             raise NaoLogado()
         u = banco.usuario_por_id(uid)
-        if not u or not u["ativo"]:
+        # O cookie sozinho não basta: sair, trocar a senha ou desativar a conta encerra o login.
+        if not u or not u["ativo"] or not banco.sessao_vale(s.get("sid", ""), uid):
             s.clear()
             raise NaoLogado()
         s["ultimo"] = time.time()
@@ -179,6 +170,11 @@ def criar_app(banco: Banco | None = None, sessao_http: Callable[[Certificado], r
                 raise SemPermissao()
             return u
         return dep
+
+    async def formulario(request: Request) -> dict[str, str]:
+        """Campos do formulário. Só esta leitura é assíncrona: a rota que recebe o resultado é
+        `def` comum e roda numa thread, para uma emissão lenta não parar o servidor inteiro."""
+        return {k: v for k, v in (await request.form()).items() if isinstance(v, str)}
 
     async def csrf(request: Request):
         if request.method != "POST":
@@ -198,10 +194,17 @@ def criar_app(banco: Banco | None = None, sessao_http: Callable[[Certificado], r
         request.session["empresa_id"] = e.id
         return e
 
-    def emissor(request: Request, u, empresa: Empresa, ambiente: str | None = None) -> Emissor:
-        cert = cofre.certificado_ativo(banco, empresa)
+    def emissor(request: Request, u, empresa: Empresa, ambiente: str | None = None,
+                exigir_certificado: bool = True) -> Emissor:
+        original = empresa
         if ambiente and ambiente != empresa.ambiente:
             empresa = dataclasses.replace(empresa, ambiente=ambiente)
+        try:
+            cert = cofre.certificado_ativo(banco, original)
+        except Exception:      # noqa: BLE001 - certificado vencido/ausente não impede o que é local
+            if exigir_certificado:
+                raise
+            return Emissor(banco, empresa, None, usuario=u["login"], ip=ip_de(request))
         chave = (empresa.id, cert.cert.serial_number)
         with trava_mtls:
             sess = sessoes_mtls.get(chave)
@@ -250,8 +253,7 @@ def criar_app(banco: Banco | None = None, sessao_http: Callable[[Certificado], r
     @app.get("/tema")
     def trocar_tema(nome: str = "", voltar: str = "/notas"):
         """Só aparência: cookie por navegador, sem login nem CSRF. `voltar` só aceita caminho local."""
-        destino = voltar if voltar.startswith("/") and not voltar.startswith(("//", "/\\")) else "/notas"
-        r = RedirectResponse(destino, status_code=303)
+        r = RedirectResponse(caminho_local(voltar), status_code=303)
         if nome in TEMAS:
             r.set_cookie("tema", nome, max_age=400 * 24 * 3600, samesite="strict", httponly=True)
         else:
@@ -272,12 +274,14 @@ def criar_app(banco: Banco | None = None, sessao_http: Callable[[Certificado], r
             return pagina(request, "login.html", prox=prox, status=401,
                           erro="Usuário ou senha incorretos (5 erros bloqueiam por 15 minutos).")
         request.session.clear()
-        request.session.update(uid=u["id"], ultimo=time.time(), csrf=secrets.token_urlsafe(24))
-        destino = prox if prox.startswith("/") and not prox.startswith("//") else "/notas"
-        return RedirectResponse(destino, status_code=303)
+        sid = secrets.token_urlsafe(24)
+        banco.criar_sessao(sid, u["id"])
+        request.session.update(uid=u["id"], sid=sid, ultimo=time.time(), csrf=secrets.token_urlsafe(24))
+        return RedirectResponse(caminho_local(prox), status_code=303)
 
     @app.post("/sair", dependencies=[Depends(csrf)])
     def sair(request: Request):
+        banco.encerrar_sessao(request.session.get("sid", ""))
         request.session.clear()
         return RedirectResponse("/login", status_code=303)
 
@@ -355,7 +359,7 @@ def criar_app(banco: Banco | None = None, sessao_http: Callable[[Certificado], r
         e = empresa_atual(request)
         n = _nota(id_, e)
         try:
-            pdf = emissor(request, u, e, n["ambiente"]).danfse(id_)
+            pdf = danfse_local(banco, id_) or emissor(request, u, e, n["ambiente"]).danfse(id_)
         except Exception as erro:      # noqa: BLE001
             flash(request, erro=texto_erro(erro))
             return RedirectResponse("/notas", status_code=303)
@@ -430,20 +434,25 @@ def criar_app(banco: Banco | None = None, sessao_http: Callable[[Certificado], r
     @app.post("/notas/sincronizar", dependencies=[Depends(csrf)])
     def sincronizar(request: Request, ambiente: str = Form("producao"), u=Depends(usuario_logado)):
         e = empresa_atual(request)
-        em = emissor(request, u, e, ambiente)
+        try:
+            em = emissor(request, u, e, ambiente)
+        except Exception as erro:      # noqa: BLE001
+            flash(request, erro=texto_erro(erro))
+            return RedirectResponse("/notas", status_code=303)
 
         def tarefa(avisar):
             n = em.sincronizar(avisar)
             tomadores_de_notas(banco, e.id)
-            return f"{n} documento(s) novo(s) baixado(s) do ADN."
+            return f"{n} documento(s) novo(s) baixado(s) do ADN. {em.resumo_falhas()}".strip()
         banco.auditar(u["login"], "sincronizar", ambiente, ip=ip_de(request))
         id_ = app.state.tarefas.iniciar(f"Sincronizar ADN ({ambiente})", u["login"], tarefa)
         return RedirectResponse(f"/tarefas/{id_}?voltar=/notas?ambiente={ambiente}", status_code=303)
 
     @app.post("/notas/importar", dependencies=[Depends(csrf)])
-    async def importar(request: Request, arquivos: list[UploadFile], ambiente: str = Form("producao"),
+    def importar(request: Request, arquivos: list[UploadFile], ambiente: str = Form("producao"),
                        u=Depends(exigir("emissor"))):
         e = empresa_atual(request)
+        em = emissor(request, u, e, ambiente, exigir_certificado=False)    # XML é local; só PDF busca na Sefin
         pasta = Path(tempfile.mkdtemp(prefix="nfse_import_"))
         caminhos = []
         for i, a in enumerate(arquivos):
@@ -451,13 +460,13 @@ def criar_app(banco: Banco | None = None, sessao_http: Callable[[Certificado], r
             if Path(nome).suffix.lower() not in (".xml", ".pdf", ".zip"):
                 continue
             destino = pasta / f"{i:04d}_{nome}"
-            destino.write_bytes(await a.read())
+            destino.write_bytes(a.file.read())
             caminhos.append(destino)
-        em = emissor(request, u, e, ambiente)
 
         def tarefa(avisar):
             try:
-                return em.importar_arquivos(caminhos, avisar)
+                r = em.importar_arquivos(caminhos, avisar)
+                return str(r) + ("" if not r.erros else " " + "; ".join(r.erros[:10]))
             finally:
                 for c in caminhos:
                     c.unlink(missing_ok=True)
@@ -467,10 +476,10 @@ def criar_app(banco: Banco | None = None, sessao_http: Callable[[Certificado], r
         return RedirectResponse(f"/tarefas/{id_}?voltar=/notas?ambiente={ambiente}", status_code=303)
 
     @app.post("/notas/exportar", dependencies=[Depends(csrf)])
-    async def exportar_lote(request: Request, u=Depends(usuario_logado)):
+    def exportar_lote(request: Request, ids: list[str] = Form([]), form: dict = Depends(formulario),
+                      u=Depends(usuario_logado)):
         e = empresa_atual(request)
-        form = await request.form()
-        ids = [int(x) for x in form.getlist("ids") if str(x).isdigit()]
+        ids = [int(x) for x in ids if x.isdigit()]
         f = {k: form.get(k, "") for k in ("ambiente", "inicio", "fim", "origem", "situacao", "q")}
         if not ids:
             ids = [n["id"] for n in _linhas(e, f)]
@@ -507,6 +516,7 @@ def criar_app(banco: Banco | None = None, sessao_http: Callable[[Certificado], r
     # ------------------------------------------------------------ tarefas
     @app.get("/tarefas/{id_}", response_class=HTMLResponse)
     def tarefa_pagina(request: Request, id_: str, voltar: str = "/notas", u=Depends(usuario_logado)):
+        voltar = caminho_local(voltar)
         t = app.state.tarefas.ver(id_)
         if not t:
             return RedirectResponse(voltar, status_code=303)
@@ -515,7 +525,7 @@ def criar_app(banco: Banco | None = None, sessao_http: Callable[[Certificado], r
     @app.get("/fragmentos/tarefa/{id_}", response_class=HTMLResponse)
     def tarefa_frag(request: Request, id_: str, voltar: str = "/notas", u=Depends(usuario_logado)):
         t = app.state.tarefas.ver(id_)
-        return tpl.TemplateResponse(request, "_tarefa.html", {"t": t, "id_": id_, "voltar": voltar})
+        return tpl.TemplateResponse(request, "_tarefa.html", {"t": t, "id_": id_, "voltar": caminho_local(voltar)})
 
     # ------------------------------------------------------------ emitir
     def _form_vazio(e: Empresa | None) -> dict:
@@ -554,12 +564,12 @@ def criar_app(banco: Banco | None = None, sessao_http: Callable[[Certificado], r
                               c_mun=so_digitos(f.get("t_cmun")), cep=so_digitos(f.get("t_cep")),
                               logradouro=f.get("t_lgr", "").strip(), numero=f.get("t_nro", "").strip(),
                               complemento=f.get("t_cpl", "").strip(), bairro=f.get("t_bairro", "").strip())
-        v = _dec(f.get("v_serv"))
+        v = ler_valor(f.get("v_serv"))
         if v is None:
             raise ValueError("Informe o valor do serviço.")
         if not f.get("descricao", "").strip():
             raise ValueError("Informe a descrição do serviço.")
-        p_aliq = _dec(f.get("p_aliq"))
+        p_aliq = ler_percentual(f.get("p_aliq"), "Alíquota ISS")
         return DadosNota(
             descricao=f["descricao"].strip(), v_serv=v, tomador=tomador,
             d_compet=dt.date.fromisoformat(f.get("compet") or dt.date.today().isoformat()),
@@ -567,24 +577,29 @@ def criar_app(banco: Banco | None = None, sessao_http: Callable[[Certificado], r
             c_nbs=so_digitos(f.get("c_nbs")), c_loc_prestacao=so_digitos(f.get("c_loc")),
             p_aliq=p_aliq, usar_aliquota_padrao=p_aliq is None,
             tp_ret_issqn=f.get("tp_ret_issqn") or "1", trib_issqn=f.get("trib_issqn") or "1",
-            v_desc_incond=_dec(f.get("v_desc")), info_complementar=f.get("info", "").strip(),
+            v_desc_incond=ler_valor(f.get("v_desc")), info_complementar=f.get("info", "").strip(),
             incluir_ibscbs=bool(f.get("ibs")),
-            p_tot_trib_sn=_dec(f.get("p_sn")) if f.get("p_sn") not in (None, "") else None)
+            p_tot_trib_sn=ler_percentual(f.get("p_sn"), "Tributos aprox. Simples"))
 
-    def _tela_emitir(request, u, e, f, erros=None, resultado=None, status=200):
+    def _tela_emitir(request, u, e, f, erros=None, resultado=None, status=200, fora=None):
+        """Cada tela leva uma ficha nova: o POST que a repetir (clique duplo, F5) não emite outra nota."""
         regra = _regra_aliquota(e, f.get("trib_issqn", "1"), f.get("tp_ret_issqn", "1"))
         return pagina(request, "emitir.html", u, f=f, erros=erros or [], resultado=resultado,
-                      regra=regra, tomadores=banco.tomadores(empresa_id=e.id),
+                      regra=regra, fora=fora or [], ficha=secrets.token_urlsafe(18), tomadores=banco.tomadores(empresa_id=e.id),
                       cfg_email=banco.config_email(e.id), status=status)
+
+    def _resultado(nota) -> Resultado:
+        return Resultado(nota["id"], nota["situacao"], nota["chave"] or "", nota["numero"] or "",
+                         nota["mensagem"] or "")
 
     @app.get("/emitir", response_class=HTMLResponse)
     def emitir_form(request: Request, duplicar: int | None = None, repetir: str = "",
-                    u=Depends(exigir("emissor"))):
+                    resultado: int | None = None, u=Depends(exigir("emissor"))):
         e = empresa_atual(request)
         if not e:
             return RedirectResponse("/empresa", status_code=303)
         tomadores_de_notas(banco, e.id)
-        f = _form_vazio(e)
+        f, fora = _form_vazio(e), []
         origem = None
         if duplicar:
             origem = _nota(duplicar, e)
@@ -596,47 +611,67 @@ def criar_app(banco: Banco | None = None, sessao_http: Callable[[Certificado], r
                     f = _form_de_dados(DadosNota(descricao=f["descricao"], v_serv=Decimal(0), tomador=t), e)
                     f["v_serv"] = ""
         if origem is not None and (origem["nfse_xml"] or origem["dps_xml"]):
-            f = _form_de_dados(dados_de_xml(origem["nfse_xml"] or origem["dps_xml"]), e)
-        return _tela_emitir(request, u, e, f)
+            dados = dados_de_xml(origem["nfse_xml"] or origem["dps_xml"])
+            f, fora = _form_de_dados(dados, e), perdas_ao_duplicar(dados)
+        return _tela_emitir(request, u, e, f, fora=fora,
+                            resultado=_resultado(_nota(resultado, e)) if resultado else None)
 
     @app.post("/emitir", dependencies=[Depends(csrf)])
-    async def emitir(request: Request, u=Depends(exigir("emissor"))):
+    def emitir(request: Request, f: dict = Depends(formulario), u=Depends(exigir("emissor"))):
         e = empresa_atual(request)
-        f = {k: str(v) for k, v in (await request.form()).items()}
-        acao = f.get("acao", "emitir")
+        if not e:
+            return RedirectResponse("/empresa", status_code=303)
+        ficha = f.get("ficha", "")
         try:
             dados = _dados_do_form(f)
             em = emissor(request, u, e)
-            if acao == "validar":
+            if f.get("acao") == "validar":
                 n = banco.proximo_numero(e.id, e.ambiente, e.serie)
                 xml_ = em.preparar(em.montar_dps(dados, n))
                 return Response(xml_, media_type="application/xml",
                                 headers={"Content-Disposition": f'attachment; filename="DPS_{n}_validada.xml"'})
             if e.ambiente == "producao" and not f.get("confirmo_producao"):
-                return _tela_emitir(request, u, e, f, status=400, erros=[
-                    "Ambiente de PRODUÇÃO: marque a confirmação de que a nota tem valor fiscal."])
-            r = em.emitir(dados)
-            if r.situacao == "autorizada" and f.get("enviar_email"):
-                try:
-                    destinos = email_nfse.enviar_nota(banco, r.nota_id, f.get("t_email", ""))
-                    r.mensagem = ((r.mensagem + " | ") if r.mensagem else "") + \
-                        "E-mail enviado para " + ", ".join(destinos) + "."
-                    banco.auditar(u["login"], "email", ", ".join(destinos), r.chave, ip_de(request))
-                except Exception as erro:      # noqa: BLE001 - a nota já está autorizada
-                    r.mensagem = ((r.mensagem + " | ") if r.mensagem else "") + \
-                        f"E-mail NÃO enviado: {texto_erro(erro)} (reenvie pela lista de notas)."
-            if r.situacao == "autorizada" and dados.p_tot_trib_sn is not None:
-                novo = f"{dados.p_tot_trib_sn:.2f}"
-                if novo != e.p_tot_sn:
-                    e.p_tot_sn = novo
-                    banco.salvar_empresa(e)
-            if r.situacao == "autorizada":
-                return _tela_emitir(request, u, e, _form_vazio(banco.empresa(e.id)), resultado=r)
-            return _tela_emitir(request, u, e, f, resultado=r, status=400)
+                raise ErroValidacao(["Ambiente de PRODUÇÃO: marque a confirmação de que a nota tem valor fiscal."])
+            if not ficha:
+                raise ErroValidacao(["Página aberta antes da atualização do sistema: confira os dados "
+                                     "e clique em Emitir de novo."])
         except ErroValidacao as erro:
             return _tela_emitir(request, u, e, f, erros=erro.erros, status=400)
         except Exception as erro:      # noqa: BLE001
             return _tela_emitir(request, u, e, f, erros=[texto_erro(erro)], status=400)
+
+        if not banco.tomar_ficha(ficha):
+            # Clique duplo, F5 ou Voltar + Emitir: mostra a nota do primeiro envio.
+            nota_id = banco.nota_da_ficha(ficha)
+            if nota_id:
+                return RedirectResponse(f"/emitir?resultado={nota_id}", status_code=303)
+            flash(request, erro="Este formulário já foi enviado e ainda está em processamento. "
+                                "Veja a situação da nota nesta lista antes de emitir de novo.")
+            return RedirectResponse(f"/notas?ambiente={e.ambiente}", status_code=303)
+        try:
+            r = em.emitir(dados, ficha=ficha)
+        except Exception as erro:      # noqa: BLE001
+            nota_id = banco.nota_da_ficha(ficha)
+            if nota_id:                # a nota já foi gravada (e talvez enviada): nada de novo formulário
+                flash(request, erro=texto_erro(erro))
+                return RedirectResponse(f"/emitir?resultado={nota_id}", status_code=303)
+            banco.liberar_ficha(ficha)
+            erros = erro.erros if isinstance(erro, ErroValidacao) else [texto_erro(erro)]
+            return _tela_emitir(request, u, e, f, erros=erros, status=400)
+        if r.situacao == "rejeitada":
+            return _tela_emitir(request, u, e, f, resultado=r, status=400)
+        if r.situacao == "autorizada":
+            if f.get("enviar_email"):
+                try:
+                    destinos = email_nfse.enviar_nota(banco, r.nota_id, f.get("t_email", ""))
+                    flash(request, aviso="E-mail enviado para " + ", ".join(destinos) + ".")
+                    banco.auditar(u["login"], "email", ", ".join(destinos), r.chave, ip_de(request))
+                except Exception as erro:      # noqa: BLE001 - a nota já está autorizada
+                    flash(request, erro=f"E-mail NÃO enviado: {texto_erro(erro)} (reenvie pela lista de notas).")
+            if dados.p_tot_trib_sn is not None:
+                banco.atualizar_empresa(e.id, p_tot_sn=f"{dados.p_tot_trib_sn:.2f}")
+        # Redireciona: recarregar a página do resultado não reenvia o formulário.
+        return RedirectResponse(f"/emitir?resultado={r.nota_id}", status_code=303)
 
     # ------------------------------------------------------------ fragmentos (HTMX)
     def _regra_aliquota(e: Empresa | None, trib: str, ret: str) -> str:
@@ -650,6 +685,17 @@ def criar_app(banco: Banco | None = None, sessao_http: Callable[[Certificado], r
                       p_aliq: str = "", u=Depends(usuario_logado)):
         regra = _regra_aliquota(empresa_atual(request), trib_issqn, tp_ret_issqn)
         return tpl.TemplateResponse(request, "_aliquota.html", {"regra": regra, "valor": p_aliq})
+
+    @app.get("/fragmentos/valor", response_class=HTMLResponse)
+    def frag_valor(valor: str = "", u=Depends(usuario_logado)):
+        """Como o servidor lê o valor digitado, para conferir antes de emitir."""
+        try:
+            v = ler_valor(valor)
+        except ValueError as erro:
+            return HTMLResponse(f'<span class="desc alerta">{_esc(str(erro))}</span>')
+        if v is not None and v <= 0:
+            return HTMLResponse('<span class="desc alerta">O valor deve ser maior que zero.</span>')
+        return HTMLResponse(f'<span class="desc" data-valor="{moeda(v)}">R$ {moeda(v)}</span>' if v else "")
 
     @app.get("/fragmentos/descricao", response_class=HTMLResponse)
     def frag_descricao(tabela: str, codigo: str = "", padrao: str = "", u=Depends(usuario_logado)):
@@ -733,9 +779,8 @@ def criar_app(banco: Banco | None = None, sessao_http: Callable[[Certificado], r
             enviar_auto=int(bool(f.get("enviar_auto"))))
 
     @app.post("/empresa/email", dependencies=[Depends(csrf)])
-    async def empresa_email(request: Request, u=Depends(exigir("admin"))):
+    def empresa_email(request: Request, f: dict = Depends(formulario), u=Depends(exigir("admin"))):
         e = empresa_atual(request)
-        f = {k: str(v) for k, v in (await request.form()).items()}
         cfg = _config_email_do_form(e, f)
         try:
             if bool(cfg.host) != bool(cfg.remetente):
@@ -757,23 +802,25 @@ def criar_app(banco: Banco | None = None, sessao_http: Callable[[Certificado], r
         return RedirectResponse("/empresa#email", status_code=303)
 
     @app.post("/empresa", dependencies=[Depends(csrf)])
-    async def empresa_salvar(request: Request, u=Depends(exigir("admin"))):
+    def empresa_salvar(request: Request, f: dict = Depends(formulario), u=Depends(exigir("admin"))):
         e = empresa_atual(request)
-        f = {k: str(v) for k, v in (await request.form()).items()}
         if not e:
             return RedirectResponse("/empresa", status_code=303)
         mudou_para_producao = e.ambiente != "producao" and f.get("ambiente") == "producao"
         if mudou_para_producao and not f.get("confirmo_producao"):
             flash(request, erro="Para mudar para PRODUÇÃO, marque a confirmação.")
             return RedirectResponse("/empresa", status_code=303)
-        for campo in ("razao", "im", "fone", "email", "p_aliq", "p_tot_fed", "p_tot_est",
-                      "p_tot_mun", "p_tot_sn", "descricao_padrao", "ibs_c_ind_op", "ibs_cst",
+        try:
+            for campo in PERCENTUAIS:
+                if campo in f:
+                    setattr(e, campo, percentual_do_cadastro(campo, f[campo]))
+        except ValueError as erro:
+            flash(request, erro=f"Nada foi salvo. {erro}")
+            return RedirectResponse("/empresa", status_code=303)
+        for campo in ("razao", "im", "fone", "email", "descricao_padrao", "ibs_c_ind_op", "ibs_cst",
                       "ibs_c_class_trib", "op_simp_nac", "reg_ap_trib_sn", "reg_esp_trib", "ambiente"):
             if campo in f:
-                valor = f[campo].strip()
-                if campo.startswith("p_"):
-                    valor = valor.replace(".", "").replace(",", ".") if "," in valor else valor
-                setattr(e, campo, valor)
+                setattr(e, campo, f[campo].strip())
         for campo in ("c_mun", "c_trib_nac", "c_trib_mun", "c_nbs", "serie"):
             if campo in f:
                 setattr(e, campo, so_digitos(f[campo].split(" - ")[0]))
@@ -786,8 +833,12 @@ def criar_app(banco: Banco | None = None, sessao_http: Callable[[Certificado], r
         conv = f.get("convenio_ativo", "")
         e.convenio_ativo = None if conv == "" else int(conv)
         banco.salvar_empresa(e)
+        # Só se a pessoa mudou o campo: o valor que a tela mostrava ao abrir pode já ter sido usado
+        # por quem emitiu nesse meio-tempo, ou ser de outra série/ambiente.
         prox = f.get("proximo", "")
-        if prox.isdigit() and int(prox) != banco.proximo_numero(e.id, e.ambiente, e.serie):
+        if prox.isdigit() and int(prox) >= 1 and prox != f.get("proximo_mostrado", prox):
+            banco.auditar(u["login"], "numeracao", f"próximo nº da série {e.serie} ({e.ambiente}): "
+                          f"{banco.proximo_numero(e.id, e.ambiente, e.serie)} -> {prox}", ip=ip_de(request))
             banco.definir_proximo_numero(e.id, e.ambiente, e.serie, int(prox))
         banco.auditar(u["login"], "empresa", f"cadastro salvo (ambiente {e.ambiente})", ip=ip_de(request))
         flash(request, aviso="Cadastro salvo.")
@@ -817,19 +868,19 @@ def criar_app(banco: Banco | None = None, sessao_http: Callable[[Certificado], r
         except Exception as erro:      # noqa: BLE001
             flash(request, erro=texto_erro(erro))
             return RedirectResponse("/empresa", status_code=303)
-        e.convenio_ativo = 1 if p.ativo else 0
+        campos = {"convenio_ativo": 1 if p.ativo else 0}
         if p.aliquota is not None:
-            e.p_aliq = f"{p.aliquota:.2f}"
-        banco.salvar_empresa(e)
+            campos["p_aliq"] = f"{p.aliquota:.2f}"
+        banco.atualizar_empresa(e.id, **campos)
         texto = p.texto(tabelas.nome_municipio(e.c_mun)).replace("\n", " ")
         banco.auditar(u["login"], "consultar-municipio", texto, ip=ip_de(request))
         flash(request, aviso=texto + " Convênio e alíquota padrão atualizados no cadastro.")
         return RedirectResponse("/empresa", status_code=303)
 
     @app.post("/empresa/certificados", dependencies=[Depends(csrf)])
-    async def cert_adicionar(request: Request, pfx: UploadFile, senha: str = Form(...),
-                             principal: str = Form(""), u=Depends(exigir("admin"))):
-        dados = await pfx.read()
+    def cert_adicionar(request: Request, pfx: UploadFile, senha: str = Form(...),
+                       principal: str = Form(""), u=Depends(exigir("admin"))):
+        dados = pfx.file.read(100_001)
         if len(dados) > 100_000:
             flash(request, erro="Arquivo grande demais para um certificado A1.")
             return RedirectResponse("/empresa", status_code=303)
@@ -915,6 +966,8 @@ def criar_app(banco: Banco | None = None, sessao_http: Callable[[Certificado], r
                 return RedirectResponse("/usuarios", status_code=303)
             campos.update(hash_senha=auth.gerar_hash(nova_senha), falhas=0, bloqueado_ate=None)
         banco.atualizar_usuario(uid, **campos)
+        if nova_senha or not campos["ativo"]:
+            banco.encerrar_sessoes(uid, menos=request.session.get("sid", ""))
         banco.auditar(u["login"], "usuario-alterar",
                       f"{alvo['login']}: {', '.join(k for k in campos if k != 'hash_senha')}"
                       + (" + senha" if nova_senha else ""), ip=ip_de(request))
@@ -933,6 +986,7 @@ def criar_app(banco: Banco | None = None, sessao_http: Callable[[Certificado], r
         if motivo:
             return pagina(request, "conta.html", u, erro=motivo, status=400)
         banco.atualizar_usuario(u["id"], hash_senha=auth.gerar_hash(nova))
+        banco.encerrar_sessoes(u["id"], menos=request.session.get("sid", ""))
         banco.auditar(u["login"], "trocar-senha", ip=ip_de(request))
         flash(request, aviso="Senha alterada.")
         return RedirectResponse("/notas", status_code=303)

@@ -3,18 +3,22 @@
 Fluxo de emissão (idempotente):
     valida regras e schema -> reserva nDPS -> grava nota 'pendente' com a DPS
     -> POST /nfse -> 'autorizada' | 'rejeitada'
-    Falha de rede/5xx -> consulta GET /dps/{id}; sem resposta -> 'indefinida'
-    (reconsultar() resolve depois, sem nunca reenviar a mesma DPS às cegas).
+    Falha de rede/5xx, resposta sem a NFS-e ou "DPS já existe" (E0014) -> consulta
+    GET /dps/{id}; sem resposta -> 'indefinida' (reconsultar() resolve depois, sem nunca
+    reenviar a mesma DPS às cegas).
 """
 from __future__ import annotations
 
 import datetime as dt
 import re
+import sqlite3
+import zlib
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Callable
 
 import requests
+from lxml import etree
 
 from . import assinatura, eventos, leitor, regras, validacao
 from .banco import Banco, Empresa, Tomador
@@ -25,8 +29,23 @@ from .cliente_sefin import ClienteSefin
 from .config import ambiente as obter_ambiente
 from .dps import (DPS, IBSCBS, Endereco, Pessoa, Prestador, Servico,
                   TributosFederais, Valores, gerar_xml, para_bytes, so_digitos)
+from .valores import ler_percentual, moeda
+
+# Resposta que veio, mas não dá para ler (Base64/GZip/XML estragado): a nota pode existir.
+ILEGIVEL = (ValueError, ArithmeticError, EOFError, OSError, zlib.error, etree.XMLSyntaxError)
 
 TIPOS_CANCELAMENTO = {"101101", "105102", "105104", "305101"}
+
+# Campos percentuais do cadastro da empresa e o nome deles nas telas.
+PERCENTUAIS = {"p_aliq": "Alíquota ISS padrão", "p_tot_fed": "Tributos aprox. federal",
+               "p_tot_est": "Tributos aprox. estadual", "p_tot_mun": "Tributos aprox. municipal",
+               "p_tot_sn": "Tributos aprox. Simples"}
+
+
+def percentual_do_cadastro(campo: str, texto: str) -> str:
+    """Texto digitado -> como o banco guarda ("7,18%" -> "7.18"). ValueError se não for percentual."""
+    v = ler_percentual(texto, PERCENTUAIS[campo])
+    return str(v) if v is not None else ("" if campo == "p_aliq" else "0")
 
 
 class ErroValidacao(ValueError):
@@ -56,6 +75,7 @@ class DadosNota:
     trib_fed: TributosFederais = field(default_factory=TributosFederais)
     incluir_ibscbs: bool = True
     p_tot_trib_sn: Decimal | None = None      # None = padrão da empresa (muda todo mês no SN)
+    avisos: list[str] = field(default_factory=list)   # ao duplicar: o que não veio da nota original
 
 
 @dataclass
@@ -82,10 +102,66 @@ def _tomador_de_dps(inf, N) -> Tomador | None:
                    bairro=t("n:end/n:xBairro"))
 
 
+def _trib_fed_de_dps(inf, N) -> TributosFederais:
+    """Tributos federais da nota. O CST 00 sem valores é o que o app põe sozinho para ME/EPP."""
+    tf = inf.find("n:valores/n:trib/n:tribFed", N)
+    if tf is None:
+        return TributosFederais()
+    t = lambda c: (tf.findtext(c, namespaces=N) or "").strip()      # noqa: E731
+    r = TributosFederais(
+        cst_pis_cofins=t("n:piscofins/n:CST"), v_bc_pis_cofins=_dec(t("n:piscofins/n:vBCPisCofins")),
+        p_aliq_pis=_dec(t("n:piscofins/n:pAliqPis")), p_aliq_cofins=_dec(t("n:piscofins/n:pAliqCofins")),
+        v_pis=_dec(t("n:piscofins/n:vPis")), v_cofins=_dec(t("n:piscofins/n:vCofins")),
+        tp_ret_pis_cofins=t("n:piscofins/n:tpRetPisCofins"), v_ret_cp=_dec(t("n:vRetCP")),
+        v_ret_irrf=_dec(t("n:vRetIRRF")), v_ret_csll=_dec(t("n:vRetCSLL")))
+    if r == TributosFederais(cst_pis_cofins="00", tp_ret_pis_cofins=r.tp_ret_pis_cofins) \
+            and r.tp_ret_pis_cofins in ("", "0"):
+        return TributosFederais()
+    return r
+
+
+# Grupos da DPS que o app não preenche: ao duplicar, a pessoa precisa saber que ficaram de fora.
+_GRUPOS_FORA = [
+    ("n:interm", "intermediário do serviço"), ("n:serv/n:comExt", "comércio exterior"),
+    ("n:serv/n:obra", "dados da obra"), ("n:serv/n:atvEvento", "dados do evento"),
+    ("n:serv/n:locPrest/n:cPaisPrestacao", "prestação no exterior"),
+    ("n:valores/n:vDedRed", "deduções/reduções da base de cálculo"),
+    ("n:valores/n:trib/n:tribMun/n:BM", "benefício municipal"),
+    ("n:valores/n:trib/n:tribMun/n:exigSusp", "exigibilidade suspensa do ISSQN"),
+]
+
+
+def _avisos_de_dps(inf, N) -> list[str]:
+    avisos = [nome for caminho, nome in _GRUPOS_FORA if inf.find(caminho, N) is not None]
+    toma = inf.find("n:toma", N)
+    if toma is not None and _tomador_de_dps(inf, N) is None:
+        nome = (toma.findtext("n:xNome", namespaces=N) or "").strip()
+        avisos.insert(0, f"tomador sem CPF/CNPJ ({nome or 'estrangeiro'})")
+    if toma is not None and toma.find("n:end/n:endExt", N) is not None:
+        avisos.append("endereço do tomador no exterior")
+    return avisos
+
+
+def perdas_ao_duplicar(d: DadosNota) -> list[str]:
+    """O que a nota original tem e as telas de emissão não: a nota nova sai SEM isso."""
+    fora = list(d.avisos)
+    if d.v_desc_cond:
+        fora.append(f"desconto condicionado de R$ {moeda(d.v_desc_cond)}")
+    f = d.trib_fed
+    for valor, nome in ((f.v_ret_irrf, "IRRF retido"), (f.v_ret_csll, "CSLL retida"),
+                        (f.v_ret_cp, "contribuição previdenciária (INSS) retida")):
+        if valor:
+            fora.append(f"{nome} de R$ {moeda(valor)}")
+    if f.cst_pis_cofins:
+        valores = [f"{nome} R$ {moeda(v)}" for nome, v in (("PIS", f.v_pis), ("COFINS", f.v_cofins)) if v]
+        fora.append(f"PIS/COFINS com CST {f.cst_pis_cofins}" + (f" ({', '.join(valores)})" if valores else ""))
+    if d.tp_ret_issqn == "3":
+        fora.append("ISS retido pelo intermediário")
+    return fora
+
+
 def dados_de_xml(xml: bytes) -> DadosNota:
     """Dados de uma nota existente (NFS-e ou DPS) para duplicar numa emissão nova."""
-    from lxml import etree
-
     from .config import NS_NFSE
     N = {"n": NS_NFSE}
     raiz = etree.fromstring(xml, parser=etree.XMLParser(resolve_entities=False, no_network=True))
@@ -104,6 +180,8 @@ def dados_de_xml(xml: bytes) -> DadosNota:
         tp_ret_issqn=t("n:valores/n:trib/n:tribMun/n:tpRetISSQN") or "1",
         trib_issqn=t("n:valores/n:trib/n:tribMun/n:tribISSQN") or "1",
         v_desc_incond=_dec(t("n:valores/n:vDescCondIncond/n:vDescIncond")),
+        v_desc_cond=_dec(t("n:valores/n:vDescCondIncond/n:vDescCond")),
+        trib_fed=_trib_fed_de_dps(inf, N), avisos=_avisos_de_dps(inf, N),
         info_complementar=t("n:serv/n:infoCompl/n:xInfComp"))
 
 
@@ -202,12 +280,24 @@ def _expandir_arquivos(caminhos):
 
 
 def _dec(texto: str | None) -> Decimal | None:
-    texto = (texto or "").strip().replace(",", ".")
+    """Número vindo de XML (ponto decimal). O que a pessoa digita passa por valores.py."""
+    texto = (texto or "").strip()
     return Decimal(texto) if texto else None
 
 
+def danfse_local(banco: Banco, nota_id: int) -> bytes | None:
+    """DANFSe da nota já guardada, sem certificado nem internet. None se falta o XML."""
+    from .danfse import gerar_pdf
+    nota = banco.nota(nota_id)
+    if not nota or not nota["chave"]:
+        raise ValueError("Nota sem chave de acesso.")
+    return gerar_pdf(nota["nfse_xml"], marca_dagua(banco, nota)) if nota["nfse_xml"] else None
+
+
 class Emissor:
-    def __init__(self, banco: Banco, empresa: Empresa, certificado: Certificado,
+    """`certificado=None` serve para o que é só local (importar XML, DANFSe de nota guardada)."""
+
+    def __init__(self, banco: Banco, empresa: Empresa, certificado: Certificado | None,
                  sessao: requests.Session | None = None, algoritmo: str = "sha1",
                  usuario: str = "desktop", ip: str = ""):
         self.banco = banco
@@ -218,10 +308,17 @@ class Emissor:
         self.amb = obter_ambiente(empresa.ambiente)
         self.algoritmo = algoritmo
         self._sessao = sessao
+        self.falhas: list[str] = []     # documentos que a última sincronização não conseguiu ler
+
+    def _exigir_certificado(self):
+        if self.cert is None:
+            raise ValueError("Esta operação precisa de um certificado válido. Importe o novo em "
+                             "'Configurar empresa' > Certificados.")
 
     @property
     def sessao(self) -> requests.Session:
         if self._sessao is None:
+            self._exigir_certificado()
             self._sessao = sessao_mtls(self.cert)
         return self._sessao
 
@@ -252,13 +349,17 @@ class Emissor:
                                numero=t.numero, complemento=t.complemento, bairro=t.bairro)
             tomador = Pessoa(documento=t.documento, nome=t.nome, im=t.im, endereco=end,
                              fone=t.fone, email=t.email)
+        try:
+            pct = {campo: ler_percentual(getattr(e, campo), nome) for campo, nome in PERCENTUAIS.items()}
+        except ValueError as erro:
+            raise ErroValidacao([f"Cadastro da empresa: {erro}"]) from None
         p_aliq = d.p_aliq
         if p_aliq is None and d.usar_aliquota_padrao:
             exig = regras.aliquota_exigida(
                 e.op_simp_nac, e.reg_ap_trib_sn, e.reg_esp_trib, d.trib_issqn,
                 d.tp_ret_issqn, None if e.convenio_ativo is None else bool(e.convenio_ativo))
             if exig != regras.PROIBIDA:
-                p_aliq = _dec(e.p_aliq)
+                p_aliq = pct["p_aliq"]
         ibs = None
         if d.incluir_ibscbs and e.ibs_c_ind_op and e.ibs_cst and e.ibs_c_class_trib:
             ibs = IBSCBS(c_ind_op=e.ibs_c_ind_op, cst=e.ibs_cst, c_class_trib=e.ibs_c_class_trib)
@@ -276,23 +377,24 @@ class Emissor:
             valores=Valores(v_serv=d.v_serv, v_desc_incond=d.v_desc_incond,
                             v_desc_cond=d.v_desc_cond, trib_issqn=d.trib_issqn,
                             tp_ret_issqn=d.tp_ret_issqn, p_aliq=p_aliq, trib_fed=self._trib_fed(d),
-                            p_tot_trib_fed=_dec(e.p_tot_fed) or Decimal(0),
-                            p_tot_trib_est=_dec(e.p_tot_est) or Decimal(0),
-                            p_tot_trib_mun=_dec(e.p_tot_mun) or Decimal(0),
+                            p_tot_trib_fed=pct["p_tot_fed"] or Decimal(0),
+                            p_tot_trib_est=pct["p_tot_est"] or Decimal(0),
+                            p_tot_trib_mun=pct["p_tot_mun"] or Decimal(0),
                             p_tot_trib_sn=(d.p_tot_trib_sn if d.p_tot_trib_sn is not None
-                                           else _dec(e.p_tot_sn) or Decimal(0))),
+                                           else pct["p_tot_sn"] or Decimal(0))),
             ibscbs=ibs,
         )
 
     def _trib_fed(self, d: DadosNota) -> TributosFederais:
         """Sem dados de tributos federais, o ME/EPP vai como o Emissor Web do portal faz:
         PIS/COFINS CST 00 e "0 - PIS/COFINS/CSLL Não Retidos" (aparece no DANFSe)."""
-        if d.trib_fed.vazio() and self.empresa.op_simp_nac == "3"                 and len(so_digitos(self.empresa.cnpj)) == 14:
+        if d.trib_fed.vazio() and self.empresa.op_simp_nac == "3" and len(so_digitos(self.empresa.cnpj)) == 14:
             return TributosFederais(cst_pis_cofins="00", tp_ret_pis_cofins="0")
         return d.trib_fed
 
     def preparar(self, dps: DPS) -> bytes:
         """Valida regras + schema, assina e devolve o XML pronto para envio."""
+        self._exigir_certificado()
         conv = None if self.empresa.convenio_ativo is None else bool(self.empresa.convenio_ativo)
         erros = regras.validar_negocio(dps, conv)
         if not self.empresa.c_mun:
@@ -311,7 +413,8 @@ class Emissor:
         return para_bytes(raiz)
 
     # ------------------------------------------------------------ emissão
-    def emitir(self, dados: DadosNota) -> Resultado:
+    def emitir(self, dados: DadosNota, ficha: str = "") -> Resultado:
+        """`ficha` (web): identificador do formulário, ligado à nota assim que ela é gravada."""
         e = self.empresa
         # Valida com número provisório para não queimar número em erro de digitação.
         self.preparar(self.montar_dps(dados, 1))
@@ -330,6 +433,8 @@ class Emissor:
             tomador_doc=dados.tomador.documento if dados.tomador else "",
             tomador_nome=dados.tomador.nome if dados.tomador else "",
             descricao=dados.descricao, v_serv=str(dados.v_serv), dps_xml=xml)
+        if ficha:
+            self.banco.ligar_ficha(ficha, nota_id)
         r = self._enviar(nota_id, dps.id, xml)
         self.banco.auditar(self.usuario, "emitir",
                            f"DPS {e.serie}/{n} R$ {dados.v_serv} -> {r.situacao} {r.mensagem or ''}".strip(),
@@ -339,15 +444,19 @@ class Emissor:
     def _enviar(self, nota_id: int, id_dps: str, xml: bytes) -> Resultado:
         try:
             resp = self.sefin.emitir(xml)
+            alertas = "; ".join(str(a) for a in resp.alertas)
+            return self._autorizar(nota_id, resp.nfse_xml, resp.chave, alertas)
         except ErroApi as erro:
             if erro.fora_do_ar:
                 return self._recuperar(nota_id, id_dps, erro.resumo())
+            if erro.dps_ja_existe or erro.sem_confirmacao:
+                return self._recuperar(nota_id, id_dps, str(erro))
             self.banco.atualizar_nota(nota_id, situacao="rejeitada", mensagem=str(erro))
             return Resultado(nota_id, "rejeitada", mensagem=str(erro))
         except requests.RequestException as erro:
             return self._recuperar(nota_id, id_dps, f"Falha de comunicação: {erro}")
-        alertas = "; ".join(str(a) for a in resp.alertas)
-        return self._autorizar(nota_id, resp.nfse_xml, resp.chave, alertas)
+        except ILEGIVEL as erro:
+            return self._recuperar(nota_id, id_dps, f"Resposta ilegível do sistema nacional: {erro}")
 
     def _autorizar(self, nota_id: int, nfse_xml: bytes, chave: str = "",
                    mensagem: str = "") -> Resultado:
@@ -362,12 +471,26 @@ class Emissor:
         try:
             chave = self.sefin.chave_por_dps(id_dps)
             if chave:
-                return self._autorizar(nota_id, self.sefin.consultar_nfse(chave), chave)
-        except (ErroApi, requests.RequestException) as erro:
+                return self._assumir(nota_id, chave)
+        except (ErroApi, requests.RequestException, *ILEGIVEL) as erro:
             falha = erro.resumo() if isinstance(erro, ErroApi) and erro.fora_do_ar else str(erro)
             motivo = f"{motivo} | consulta da DPS falhou: {falha}"
         self.banco.atualizar_nota(nota_id, situacao="indefinida", mensagem=motivo)
         return Resultado(nota_id, "indefinida", mensagem=motivo)
+
+    def _assumir(self, nota_id: int, chave: str) -> Resultado:
+        """A Sefin tem NFS-e com o Id da nossa DPS: é a nossa, ou o número já era de outra?"""
+        nfse_xml = self.sefin.consultar_nfse(chave)
+        nota = self.banco.nota(nota_id)
+        if leitor.mesma_dps(nota["dps_xml"], nfse_xml):
+            return self._autorizar(nota_id, nfse_xml, chave)
+        outra = leitor.ler_nfse(nfse_xml)
+        msg = (f"Esta nota NÃO foi emitida: o número {nota['n_dps']} da série {nota['serie']} já é de "
+               f"outra nota (NFS-e nº {outra.numero}, {outra.tomador_nome or 'sem tomador'}, "
+               f"R$ {moeda(outra.v_serv)}). Acerte o \"Próximo nº da DPS\" no cadastro da empresa e "
+               "emita de novo.")
+        self.banco.atualizar_nota(nota_id, situacao="rejeitada", mensagem=msg)
+        return Resultado(nota_id, "rejeitada", mensagem=msg)
 
     def reconsultar(self, nota_id: int) -> Resultado:
         """Resolve nota 'indefinida'/'pendente'; se a DPS não existe na Sefin, reenvia."""
@@ -376,7 +499,7 @@ class Emissor:
             return Resultado(nota_id, nota["situacao"], nota["chave"] or "", nota["numero"] or "")
         chave = self.sefin.chave_por_dps(nota["id_dps"])
         if chave:
-            return self._autorizar(nota_id, self.sefin.consultar_nfse(chave), chave)
+            return self._assumir(nota_id, chave)
         return self._enviar(nota_id, nota["id_dps"], nota["dps_xml"])
 
     # ------------------------------------------------------------ cancelamento
@@ -388,6 +511,7 @@ class Emissor:
             raise ValueError("Nota já cancelada.")
         raiz = eventos.pedido_cancelamento(nota["chave"], self.empresa.cnpj, c_motivo,
                                            x_motivo, tp_amb=self.amb.tp_amb)
+        self._exigir_certificado()
         try:
             validacao.validar_ped_reg_evento(raiz)
             assinatura.assinar(raiz, "infPedReg", self.cert, self.algoritmo)
@@ -398,8 +522,7 @@ class Emissor:
         ev = leitor.ler_evento(xml_evento)
         self.banco.inserir_evento(nota["chave"], ev.tipo or eventos.TIPO_CANCELAMENTO,
                                   ev.descricao, ev.dh_proc, xml_evento)
-        self.banco.atualizar_nota(nota_id, situacao="cancelada",
-                                  mensagem=f"Cancelada: {x_motivo}")
+        self.banco.cancelar_por_chave(nota["chave"], f"Cancelada: {x_motivo}")
         self.banco.auditar(self.usuario, "cancelar", f"motivo {c_motivo}: {x_motivo}",
                            nota["chave"], self.ip)
         return xml_evento
@@ -411,9 +534,14 @@ class Emissor:
 
         Relê também os últimos REVISAR_NSU já vistos: um documento que o ADN não entregou na
         primeira passada (NSU 30 da RVJV, nota 18, ficou de fora com 31 e 32 gravados) entra
-        na sincronização seguinte em vez de se perder para sempre."""
+        na sincronização seguinte em vez de se perder para sempre.
+
+        Documento que o app não consegue ler não segura os seguintes: fica guardado em
+        `documentos_pendentes`, entra em `self.falhas` e é tentado de novo na próxima vez."""
         e = self.empresa
         avisar = progresso or (lambda _m: None)
+        self.falhas = []
+        self._tentar_pendentes()
         visto = ultimo = self.banco.ultimo_nsu(e.id, e.ambiente)
         inicio = max(0, ultimo - self.REVISAR_NSU)
         total = 0
@@ -423,9 +551,14 @@ class Emissor:
             if not novos:
                 break
             for doc in sorted(novos, key=lambda d: d.nsu):
-                if doc.nsu > visto or self._faltando(doc):
-                    self._guardar_documento(doc.xml, doc.nsu)
-                    total += 1
+                try:
+                    if doc.nsu > visto or self._faltando(doc):
+                        self._guardar_documento(doc.xml, doc.nsu)
+                        total += 1
+                except sqlite3.OperationalError:
+                    raise                      # banco ocupado ou disco cheio: não é do documento
+                except Exception as erro:      # noqa: BLE001 - um documento não trava os demais
+                    self._adiar(doc.nsu, doc.xml, erro)
                 inicio = doc.nsu
                 ultimo = max(ultimo, doc.nsu)
             if ultimo > visto:
@@ -437,15 +570,46 @@ class Emissor:
 
     REVISAR_NSU = 50
 
+    def _adiar(self, nsu: int, xml: bytes, erro: Exception):
+        motivo = f"{type(erro).__name__}: {erro}"
+        self.banco.guardar_pendente(self.empresa.id, self.empresa.ambiente, nsu, xml, motivo)
+        falha = f"NSU {nsu}: {motivo}"
+        if falha not in self.falhas:
+            self.falhas.append(falha)
+
+    def _tentar_pendentes(self):
+        """Uma versão nova do app pode já saber ler o que a anterior não leu."""
+        e = self.empresa
+        for p in self.banco.pendentes(e.id, e.ambiente):
+            try:
+                self._guardar_documento(bytes(p["xml"]), p["nsu"])
+            except sqlite3.OperationalError:
+                raise
+            except Exception as erro:      # noqa: BLE001
+                self._adiar(p["nsu"], bytes(p["xml"]), erro)
+            else:
+                self.banco.esquecer_pendente(e.id, e.ambiente, p["nsu"])
+
+    def resumo_falhas(self) -> str:
+        """Texto para acrescentar ao resultado da sincronização; "" se leu tudo."""
+        if not self.falhas:
+            return ""
+        return (f"{len(self.falhas)} documento(s) não puderam ser lidos. Ficaram guardados e serão "
+                "tentados de novo na próxima sincronização: " + "; ".join(self.falhas[:5])
+                + ("…" if len(self.falhas) > 5 else ""))
+
     def _faltando(self, doc) -> bool:
         """Documento de NSU já visto que não está no banco (nota ou evento)."""
         tipo = leitor.tipo_documento(doc.xml)
         if tipo == "NFSe":
-            return self.banco.nota_por_chave(leitor.ler_nfse(doc.xml).chave) is None
+            return self._nota_da_empresa(leitor.ler_nfse(doc.xml).chave) is None
         if tipo in ("evento", "Evento"):
             ev = leitor.ler_evento(doc.xml)
             return not any(x["tipo"] == ev.tipo for x in self.banco.eventos(ev.chave))
         return False
+
+    def _nota_da_empresa(self, chave: str):
+        return self.banco.nota_por_chave(chave, self.empresa.id, self.empresa.ambiente)
 
     def _guardar_documento(self, xml: bytes, nsu: int | None = None):
         tipo = leitor.tipo_documento(xml)
@@ -460,10 +624,10 @@ class Emissor:
                 elif tom:
                     self.banco.ligar_tomador(e.id, tom.documento)
             # Nota nossa que ficou 'indefinida' ainda não tem chave: casa pelo Id da DPS.
-            existente = self.banco.nota_por_chave(r.chave) or (
+            existente = self._nota_da_empresa(r.chave) or (
                 self.banco.con.execute(
-                    "SELECT * FROM notas WHERE id_dps=? AND chave IS NULL", (r.id_dps,)).fetchone()
-                if r.id_dps else None)
+                    "SELECT * FROM notas WHERE id_dps=? AND chave IS NULL AND empresa_id=? AND ambiente=?",
+                    (r.id_dps, e.id, e.ambiente)).fetchone() if r.id_dps else None)
             campos = dict(chave=r.chave, numero=r.numero, d_compet=r.d_compet,
                           prestador_doc=r.emitente_doc, prestador_nome=r.emitente_nome,
                           tomador_doc=r.tomador_doc, tomador_nome=r.tomador_nome,
@@ -483,13 +647,16 @@ class Emissor:
             ev = leitor.ler_evento(xml)
             self.banco.inserir_evento(ev.chave, ev.tipo, ev.descricao, ev.dh_proc, xml, nsu)
             if ev.tipo in TIPOS_CANCELAMENTO:
-                nota = self.banco.nota_por_chave(ev.chave)
-                if nota:
-                    self.banco.atualizar_nota(nota["id"], situacao="cancelada",
-                                              mensagem=ev.descricao)
+                self.banco.cancelar_por_chave(ev.chave, ev.descricao)
 
     def importar_xml(self, xml: bytes):
         """Importa um XML de NFS-e ou evento (ex.: baixado no portal)."""
+        if leitor.tipo_documento(xml) == "NFSe":
+            tp = leitor.tipo_ambiente(xml)
+            if tp and tp != self.amb.tp_amb:
+                nomes = {"1": "Produção", "2": "Produção Restrita (testes, sem valor fiscal)"}
+                raise ValueError(f"a nota é de {nomes.get(tp, tp)} e o ambiente escolhido é "
+                                 f"{nomes[self.amb.tp_amb]}; troque o ambiente e importe de novo")
         self._guardar_documento(xml)
 
     def importar_arquivos(self, caminhos, progresso: Callable[[str], None] | None = None
@@ -511,7 +678,7 @@ class Emissor:
                     if not chaves:
                         raise ValueError("não encontrei a chave de acesso no PDF")
                     for chave in chaves:
-                        if self.banco.nota_por_chave(chave):
+                        if self._nota_da_empresa(chave):
                             resumo.ja_existiam += 1
                             continue
                         self._guardar_documento(self.sefin.consultar_nfse(chave))
@@ -519,11 +686,11 @@ class Emissor:
                         resumo.importados += 1
                 else:
                     chave = _chave_do_xml(dado)
-                    if chave and self.banco.nota_por_chave(chave) and \
+                    if chave and self._nota_da_empresa(chave) and \
                             leitor.tipo_documento(dado) == "NFSe":
                         resumo.ja_existiam += 1
                         continue
-                    self._guardar_documento(dado)
+                    self.importar_xml(dado)
                     resumo.importados += 1
             except Exception as erro:      # noqa: BLE001 - segue com os demais
                 resumo.erros.append(f"{nome}: {erro}")
@@ -539,15 +706,12 @@ class Emissor:
 
     def danfse(self, nota_id: int) -> bytes:
         """DANFSe gerado localmente (NT 008/2026: a API do ADN foi suspensa em 07/2026)."""
-        from .danfse import gerar_pdf
-        nota = self.banco.nota(nota_id)
-        if not nota or not nota["chave"]:
-            raise ValueError("Nota sem chave de acesso.")
-        xml = nota["nfse_xml"]
-        if not xml:
-            xml = self.sefin.consultar_nfse(nota["chave"])
+        pdf = danfse_local(self.banco, nota_id)
+        if pdf is None:
+            xml = self.sefin.consultar_nfse(self.banco.nota(nota_id)["chave"])
             self.banco.atualizar_nota(nota_id, nfse_xml=xml)
-        return gerar_pdf(xml, marca_dagua(self.banco, nota))
+            pdf = danfse_local(self.banco, nota_id)
+        return pdf
 
     def parametros_municipio(self, c_trib_nac: str = "", c_trib_mun: str = "") -> "ParametrosMunicipio":
         """Convênio do município (ativo no Ambiente Nacional?) e alíquota do ISS do serviço."""

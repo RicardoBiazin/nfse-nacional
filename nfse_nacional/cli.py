@@ -16,15 +16,17 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import re
 import sys
 from dataclasses import fields
-from decimal import Decimal
 from pathlib import Path
 
 from . import VERSAO, cofre
 from .banco import Banco, Empresa, Tomador
 from .cliente_http import ErroApi
-from .servico import DadosNota, Emissor, ErroValidacao
+from .servico import (PERCENTUAIS, DadosNota, Emissor, ErroValidacao, danfse_local,
+                      percentual_do_cadastro)
+from .valores import ler_percentual, ler_valor
 
 
 def abrir_emissor(banco: Banco, cnpj: str) -> Emissor:
@@ -42,9 +44,16 @@ def dados_de_json(caminho: str) -> DadosNota:
     tom = bruto.pop("tomador", None)
     if tom:
         bruto["tomador"] = Tomador(**tom)
-    for campo in ("v_serv", "p_aliq", "v_desc_incond", "v_desc_cond"):
-        if bruto.get(campo) not in (None, ""):
-            bruto[campo] = Decimal(str(bruto[campo]))
+    for campo, ler in (("v_serv", ler_valor), ("v_desc_incond", ler_valor), ("v_desc_cond", ler_valor),
+                       ("p_aliq", ler_percentual), ("p_tot_trib_sn", ler_percentual)):
+        if campo in bruto:
+            texto = str(bruto[campo] if bruto[campo] is not None else "")
+            if ler is ler_valor and re.fullmatch(r"\d+\.\d{3}", texto):
+                raise SystemExit(f"{campo}: \"{texto}\" é ambíguo no JSON. Escreva com 2 casas, ex.: 1500.00")
+            try:
+                bruto[campo] = ler(texto)
+            except ValueError as erro:
+                raise SystemExit(f"{campo}: {erro}") from None
     if bruto.get("d_compet"):
         bruto["d_compet"] = dt.date.fromisoformat(bruto["d_compet"])
     validos = {f.name for f in fields(DadosNota)}
@@ -163,6 +172,11 @@ def _executar(a, banco: Banco) -> int:
                 raise SystemExit(f"Campo inválido: {campo}. Válidos: {', '.join(sorted(validos))}")
             if campo == "convenio_ativo":
                 valor = None if valor == "" else int(valor)
+            if campo in PERCENTUAIS:
+                try:
+                    valor = percentual_do_cadastro(campo, valor)
+                except ValueError as erro:
+                    raise SystemExit(str(erro)) from None
             setattr(e, campo, valor)
         banco.salvar_empresa(e)
         print("ok")
@@ -179,6 +193,12 @@ def _executar(a, banco: Banco) -> int:
     if a.cmd == "empresa-teste-remover":
         from .demo import remover_empresa_teste
         print("removida" if remover_empresa_teste(banco) else "não havia empresa de teste")
+        return 0
+
+    if a.cmd == "danfse" and (pdf := danfse_local(banco, a.id)):      # nota guardada: sem certificado
+        saida = a.saida or f"DANFSe_{banco.nota(a.id)['chave']}.pdf"
+        Path(saida).write_bytes(pdf)
+        print(f"DANFSe salvo em {saida}")
         return 0
 
     em = abrir_emissor(banco, a.cnpj)
@@ -201,6 +221,8 @@ def _executar(a, banco: Banco) -> int:
     elif a.cmd == "sincronizar":
         n = em.sincronizar(progresso=print)
         print(f"{n} documento(s) novo(s).")
+        if em.falhas:
+            print(em.resumo_falhas(), file=sys.stderr)
     elif a.cmd == "notas":
         for n in banco.notas(em.empresa.id, em.empresa.ambiente, a.inicio, a.fim):
             print(f"#{n['id']:<5} {n['situacao']:<11} {n['origem']:<8} {n['numero'] or '-':>6} "

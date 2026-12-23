@@ -5,7 +5,8 @@ Nacional e no ADN. Python 3.13, venv em `.venv`.
 
 ## Comandos
 
-- Testes: `.\.venv\Scripts\python -m pytest -q` (sem rede; a interface roda offscreen)
+- Testes: `.\.venv\Scripts\python -m pytest -q` (sem rede; a interface roda offscreen). O GitHub
+  Actions roda os mesmos com `requirements-lock.txt`; mudou dependência, atualize esse arquivo
 - Interface: `.\.venv\Scripts\python main.py`
 - Executável: `.\.venv\Scripts\pyinstaller --noconfirm nfse_nacional.spec` e abrir
   `dist\NFSE_Nacional\NFSE_Nacional.exe` para conferir
@@ -20,6 +21,8 @@ Nacional e no ADN. Python 3.13, venv em `.venv`.
 - `servico.py` orquestra (emissão idempotente, cancelamento, sincronização NSU)
 - `banco.py` SQLite em `%LOCALAPPDATA%\NFSE_Nacional` (env `NFSE_NACIONAL_DADOS` sobrepõe)
 - `regras.py` RNs do Anexo I checadas antes do envio
+- `valores.py` lê e mostra valores e percentuais digitados ("1.500" = mil e quinhentos). Única
+  porta de entrada: nada de `Decimal(texto)` em tela, web ou CLI
 - `demo.py` empresa de teste fictícia (CNPJ 99888777000100, cert autoassinado); o Emissor barra rede para ela
 - `interface/temas.py` temas claro/escuro/sunset/azul (paleta; web usa as mesmas cores em app.css)
 - `consultas.py` CNPJ (BrasilAPI/CNPJ.ws) e CEP (ViaCEP/BrasilAPI); testes nunca vão à rede
@@ -42,4 +45,8 @@ Nacional e no ADN. Python 3.13, venv em `.venv`.
 - Nunca versionar `.pfx/.p12/.pem`, `.db`, nem `docs_ref/` (material baixado do gov.br).
 - Não trocar `_c14n()` de `assinatura.py` por `tostring(el, method="c14n")` direto: o lxml gera
   `xmlns=""` espúrio em subelemento e a Sefin recusa a assinatura. O teste com `xmlsec` pega isso.
+- Nota é única por empresa + ambiente (`id_dps` e `chave`): o Id da DPS não traz o ambiente e a
+  mesma NFS-e pode ser de duas empresas do banco. Toda busca por chave passa `empresa_id` e `ambiente`.
+- `autorizada` só com a NFS-e em mãos e vinda da mesma DPS; na dúvida é `indefinida`.
+- Na web, rota que fala com a rede é `def` (thread), nunca `async def`; POST que emite toma a ficha.
 - Padrão de ambiente é Produção Restrita; produção exige confirmação explícita na interface.

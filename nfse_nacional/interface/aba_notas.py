@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDateEdi
 from .. import exportar
 from ..banco import Banco
 from ..eventos import MOTIVOS_CANCELAMENTO
-from ..servico import Emissor, dados_de_xml
+from ..servico import Emissor, danfse_local, dados_de_xml
 from .comum import em_segundo_plano, moeda, mostrar_erro
 
 COLUNAS = [("Situação", "situacao"), ("Origem", "origem"), ("Nº NFS-e", "numero"),
@@ -177,12 +177,14 @@ class AbaNotas(QWidget):
         return sel[0]
 
     # ------------------------------------------------------------ ações
-    def _emissor(self):
-        """Emissor no ambiente que está sendo visualizado (não no de emissão da empresa)."""
-        em = self.obter_emissor()
-        if not em:
-            return None
+    def _emissor(self, exigir_certificado: bool = True):
+        """Emissor no ambiente que está sendo visualizado (não no de emissão da empresa).
+        Sem exigir certificado serve para o que é local, mesmo com o A1 vencido."""
+        em = self.obter_emissor(silencioso=not exigir_certificado)
         amb = self.ambiente.currentData()
+        if not em:
+            emp = self.obter_empresa() if not exigir_certificado else None
+            return Emissor(self.banco, dataclasses.replace(emp, ambiente=amb), None) if emp else None
         if em.empresa.ambiente == amb:
             return em
         return Emissor(self.banco, dataclasses.replace(em.empresa, ambiente=amb), em.cert)
@@ -205,6 +207,8 @@ class AbaNotas(QWidget):
                           "emitidas em teste. Suas notas reais estão em 'Produção'.")
             elif n and not self._linhas:
                 texto += "\n\nNenhuma aparece no período filtrado: ajuste as datas."
+            if em.falhas:
+                texto += "\n\n" + em.resumo_falhas()
             QMessageBox.information(self, "Sincronização", texto)
 
         def falha(e):
@@ -263,8 +267,12 @@ class AbaNotas(QWidget):
 
     def _danfse(self):
         n = self._uma()
-        em = self._emissor()
-        if not (n and em):
+        if not n:
+            return
+        # Nota já guardada não precisa de certificado (nem de internet) para virar PDF.
+        guardada = bool(self.banco.nota(n["id"])["nfse_xml"])
+        em = None if guardada else self._emissor()
+        if not (guardada or em):
             return
         arq, _ = QFileDialog.getSaveFileName(self, "Salvar DANFSe", f"DANFSe_{n['numero'] or n['chave']}.pdf",
                                              "PDF (*.pdf)")
@@ -275,7 +283,8 @@ class AbaNotas(QWidget):
             Path(arq).write_bytes(pdf)
             if hasattr(os, "startfile"):
                 os.startfile(arq)          # noqa: S606 - abre no visualizador padrão
-        em_segundo_plano(lambda: em.danfse(n["id"]), salvar, lambda e: mostrar_erro(self, e, "DANFSe"))
+        em_segundo_plano(lambda: em.danfse(n["id"]) if em else danfse_local(self.banco, n["id"]),
+                         salvar, lambda e: mostrar_erro(self, e, "DANFSe"))
 
     def _enviar_email(self):
         from ..email_nfse import enviar_nota
@@ -381,7 +390,7 @@ class AbaNotas(QWidget):
             return
         if not caminhos:
             return
-        em = self._emissor()
+        em = self._emissor(exigir_certificado=False)      # XML é local; só PDF busca na Sefin
         if not em:
             return
         b = self.botoes["Importar XML/PDF…"]

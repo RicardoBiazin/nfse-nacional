@@ -175,6 +175,58 @@ Não testado ainda contra o servidor real: precisa de um certificado A1 ICP-Bras
 - Executáveis publicados em GitHub Releases.
 
 
+## 0.9.11 — 23/12/2026
+
+Correções de uma revisão completa do programa. **Ao abrir, o banco é convertido** (a cópia de
+antes fica ao lado, em `nfse_nacional_antes_da_0.9.11.db`). Uma versão anterior não deve ser usada
+no banco convertido: para voltar, use a cópia.
+
+Emissão:
+
+- **"1.500" era emitido como R$ 1,50.** Agora é mil e quinhentos; valor que dá para ler de dois
+  jeitos ("1,500") é recusado, e a confirmação mostra o valor lido, não o texto digitado. No JSON da
+  linha de comando, "1.500" é recusado por ser ambíguo.
+- **Nota autorizada aparecia como rejeitada** quando o envio caía e o reenvio recebia E0014 ("DPS já
+  existe"): agora o programa busca a nota que existe e confere se é a mesma. Se for outra (número
+  já usado por outro sistema), explica e não assume a nota alheia. Resposta de sucesso sem a NFS-e
+  dentro vira "indefinida", nunca "autorizada".
+- **Versão de rede: clique duplo, F5 ou Voltar emitiam a nota duas vezes.** Cada formulário emite no
+  máximo uma. Uma emissão lenta também não para mais o servidor para os outros usuários.
+- **Numeração:** salvar o cadastro não desfaz mais os números usados desde que a tela foi aberta, nem
+  leva o número do ambiente de testes para produção; número que já tem nota é pulado.
+- A nota nº 1 de teste impedia gravar a nº 1 de produção (o Id da DPS é o mesmo nos dois ambientes).
+- Emissão nos primeiros segundos do dia não cai mais na véspera.
+- Retenção "pelo intermediário" saiu da tela: não havia onde informar o intermediário.
+
+Duplicar nota:
+
+- Nota sem tomador deixava na tela o cliente anterior; nota com ISS retido perdia a alíquota.
+- Avisa o que a tela não copia (retenções federais, desconto condicionado, tomador estrangeiro,
+  intermediário, obra, dedução).
+
+Consulta e sincronização:
+
+- Nota entre duas empresas do mesmo banco só aparecia em uma delas. A conversão recupera as que faltavam.
+- Um documento ilegível travava a sincronização para sempre: agora fica guardado, o resto entra e
+  ele é tentado de novo a cada sincronização.
+- DANFSe de nota guardada e importação de XML funcionam sem certificado (vencido ou ausente).
+- XML de teste não entra mais como nota de produção.
+- Percentual com "%" ou inválido no cadastro derrubava as telas: agora é conferido ao salvar.
+
+Servidor da rede:
+
+- **O serviço parava depois de 72 horas** e não iniciava com o notebook na bateria. Em servidor já
+  instalado, rode de novo a opção 3 do `NFSE_Servidor.bat`.
+- Sair, trocar a senha ou desativar o usuário encerra a sessão de verdade (o cookie antigo deixa de
+  valer). Todos precisam entrar de novo uma vez depois da atualização.
+- A chave da autoridade certificadora local fica cifrada (DPAPI) e as autoridades novas só valem
+  para a rede interna. A que já existe continua a mesma; ver "Autoridade certificadora" no README.
+- Links e redirecionamentos só aceitam endereço do próprio site; a sincronização automática pula a
+  empresa de teste; mudança manual da numeração fica na auditoria.
+
+Projeto: `pypdf` 7.4.2 e dependências do `web/` sem alertas conhecidos, `requirements-lock.txt` com as
+versões exatas, testes automáticos no GitHub Actions e cerca de 70 testes novos.
+
 ## Web 0.1.7 — 28/11/2026
 
 - Cloudflare Web Analytics (sem cookie, sem banner) no `/sobre/` e no app web: um `<script defer>`

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import smtplib
 import traceback
-from decimal import Decimal, InvalidOperation
 
 import requests
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
@@ -11,6 +10,7 @@ from PySide6.QtWidgets import QMessageBox, QWidget
 
 from ..cliente_http import ErroApi
 from ..servico import ErroValidacao
+from ..valores import moeda  # noqa: F401 - usada pelas abas
 
 
 class _Sinais(QObject):
@@ -92,26 +92,6 @@ def mostrar_erro(pai: QWidget, erro: Exception, titulo: str = "Erro"):
     if detalhe or corpo:
         caixa.setDetailedText((corpo[:4000] + "\n\n" if corpo else "") + detalhe)
     caixa.exec()
-
-
-def para_decimal(texto: str) -> Decimal | None:
-    t = (texto or "").strip().replace("R$", "").replace(" ", "")
-    if not t:
-        return None
-    if "," in t:
-        t = t.replace(".", "").replace(",", ".")
-    try:
-        return Decimal(t)
-    except InvalidOperation:
-        raise ValueError(f"Valor inválido: {texto!r}") from None
-
-
-def moeda(valor) -> str:
-    if valor in (None, ""):
-        return ""
-    d = Decimal(str(valor))
-    s = f"{d:,.2f}"
-    return s.replace(",", "X").replace(".", ",").replace("X", ".")
 
 
 class CampoCodigo(QWidget):

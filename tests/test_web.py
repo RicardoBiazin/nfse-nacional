@@ -24,6 +24,11 @@ def _csrf(html: str) -> str:
     return re.search(r'name="csrf" value="([^"]+)"', html).group(1)
 
 
+def _ficha(html: str) -> str:
+    """Identificador do formulário de emissão: cada um emite no máximo uma nota."""
+    return re.search(r'name="ficha" value="([^"]+)"', html).group(1)
+
+
 @pytest.fixture
 def ctx(tmp_path):
     banco = Banco(tmp_path / "web.db")
@@ -71,7 +76,7 @@ def test_fluxo_completo(ctx):
     sessao.rota("POST", r"/nfse$", _emissao_ok)
     r = c.get("/emitir")
     assert "Consultoria ERP" in r.text and "5,50" in r.text
-    r = c.post("/emitir", data={"csrf": _csrf(r.text), "acao": "emitir", "t_doc": "11444777000161",
+    r = c.post("/emitir", data={"csrf": _csrf(r.text), "ficha": _ficha(r.text), "acao": "emitir", "t_doc": "11444777000161",
                                 "t_nome": "CLIENTE EXEMPLO", "descricao": "Consultoria ERP",
                                 "compet": "2026-09-01", "v_serv": "1.500,00", "trib_issqn": "1",
                                 "tp_ret_issqn": "1", "p_sn": "7,10", "ibs": ""})
@@ -115,7 +120,7 @@ def test_validacao_e_alíquota_proibida(ctx):
     r = c.get("/fragmentos/aliquota?trib_issqn=1&tp_ret_issqn=2")
     assert "Obrigatória" in r.text
     r = c.get("/emitir")
-    r = c.post("/emitir", data={"csrf": _csrf(r.text), "acao": "emitir", "descricao": "x",
+    r = c.post("/emitir", data={"csrf": _csrf(r.text), "ficha": _ficha(r.text), "acao": "emitir", "descricao": "x",
                                 "v_serv": "10", "p_aliq": "6", "trib_issqn": "1", "tp_ret_issqn": "1"})
     assert r.status_code == 400 and "E0595" in r.text
     assert not banco.notas(banco.empresa_por_cnpj(CNPJ).id, "producao_restrita")
@@ -174,7 +179,7 @@ def test_sincronizar_e_importar_em_tarefa(ctx):
     x = nfse_de(para_bytes(gerar_xml(em.montar_dps(DadosNota("Serviço", Decimal("50")), 9))),
                 chave="4205407" + "8" * 43, numero="9")
     r = c.get("/notas")
-    r = c.post("/notas/importar", data={"csrf": _csrf(r.text), "ambiente": "producao"},
+    r = c.post("/notas/importar", data={"csrf": _csrf(r.text), "ambiente": "producao_restrita"},
                files=[("arquivos", ("nota9.xml", x, "application/xml"))], follow_redirects=False)
     tarefa = r.headers["location"].split("/tarefas/")[1].split("?")[0]
     for _ in range(50):
@@ -242,7 +247,7 @@ def test_email_e_consultas_cnpj_cep(ctx, monkeypatch):
     sessao.rota("POST", r"/nfse$", _emissao_ok)
     r = c.get("/emitir")
     assert 'name="enviar_email"' in r.text and "Consultar CNPJ" in r.text
-    r = c.post("/emitir", data={"csrf": _csrf(r.text), "acao": "emitir", "t_doc": "11444777000161",
+    r = c.post("/emitir", data={"csrf": _csrf(r.text), "ficha": _ficha(r.text), "acao": "emitir", "t_doc": "11444777000161",
                                 "t_nome": "CLIENTE EXEMPLO", "t_email": "cliente@exemplo.com.br",
                                 "descricao": "Consultoria ERP", "compet": "2026-09-01", "v_serv": "1.500,00",
                                 "trib_issqn": "1", "tp_ret_issqn": "1", "enviar_email": "1"})

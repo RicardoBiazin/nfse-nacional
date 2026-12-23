@@ -113,8 +113,8 @@ CREATE TABLE IF NOT EXISTS notas (
     ambiente TEXT NOT NULL,
     origem TEXT NOT NULL DEFAULT 'emitida',      -- emitida | recebida
     situacao TEXT NOT NULL DEFAULT 'pendente',   -- pendente | autorizada | rejeitada | cancelada | indefinida
-    serie TEXT, n_dps INTEGER, id_dps TEXT UNIQUE,
-    chave TEXT UNIQUE, numero TEXT,
+    serie TEXT, n_dps INTEGER, id_dps TEXT,
+    chave TEXT, numero TEXT,
     d_compet TEXT, dh_emissao TEXT,
     prestador_doc TEXT, prestador_nome TEXT,
     tomador_doc TEXT, tomador_nome TEXT,
@@ -122,7 +122,30 @@ CREATE TABLE IF NOT EXISTS notas (
     v_serv TEXT, v_liq TEXT, v_issqn TEXT,
     mensagem TEXT,
     dps_xml BLOB, nfse_xml BLOB,
-    criado_em TEXT NOT NULL
+    criado_em TEXT NOT NULL,
+    -- Por empresa e ambiente: a mesma NFS-e é "emitida" numa empresa e "recebida" noutra do
+    -- mesmo banco, e o Id da DPS não traz o ambiente (a nº 1 de teste e a nº 1 real são iguais).
+    UNIQUE (empresa_id, ambiente, id_dps),
+    UNIQUE (empresa_id, ambiente, chave)
+);
+CREATE TABLE IF NOT EXISTS documentos_pendentes (   -- baixados do ADN que o app não soube ler
+    empresa_id INTEGER NOT NULL,
+    ambiente TEXT NOT NULL,
+    nsu INTEGER NOT NULL,
+    xml BLOB NOT NULL,
+    erro TEXT NOT NULL,
+    quando TEXT NOT NULL,
+    PRIMARY KEY (empresa_id, ambiente, nsu)
+);
+CREATE TABLE IF NOT EXISTS fichas_emissao (         -- um formulário da web emite no máximo uma nota
+    ficha TEXT PRIMARY KEY,
+    nota_id INTEGER,
+    quando TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessoes (                -- logins da web que ainda valem
+    id TEXT PRIMARY KEY,
+    usuario_id INTEGER NOT NULL,
+    criada_em TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS config_email (
     empresa_id INTEGER PRIMARY KEY,
@@ -240,6 +263,7 @@ class _Resultado:
     def __init__(self, cursor: sqlite3.Cursor):
         self.linhas = cursor.fetchall()
         self.lastrowid = cursor.lastrowid
+        self.rowcount = cursor.rowcount
 
     def fetchone(self):
         return self.linhas[0] if self.linhas else None
@@ -267,6 +291,14 @@ class _ConexaoSegura:
         with self.trava:
             self._con.executescript(sql)
 
+    def copiar_para(self, destino):
+        with self.trava:
+            copia = sqlite3.connect(destino)
+            try:
+                self._con.backup(copia)
+            finally:
+                copia.close()
+
     def close(self):
         with self.trava:
             self._con.close()
@@ -277,6 +309,7 @@ class Banco:
         self.caminho = Path(caminho) if caminho else pasta_dados() / "nfse_nacional.db"
         self.con = _ConexaoSegura(self.caminho)
         self.con.execute("PRAGMA journal_mode=WAL")
+        self._migrar_notas_por_empresa()
         self.con.executescript(ESQUEMA)
         # Até a 0.7.1 a lista de tomadores era única para todas as empresas: liga cada
         # tomador às empresas que já emitiram nota para ele.
@@ -284,6 +317,40 @@ class Banco:
             "INSERT OR IGNORE INTO empresa_tomadores (empresa_id, documento) "
             "SELECT DISTINCT empresa_id, tomador_doc FROM notas "
             "WHERE origem='emitida' AND COALESCE(tomador_doc, '') <> ''")
+
+    def _migrar_notas_por_empresa(self):
+        """Até a 0.9.10 `chave` e `id_dps` eram únicos no banco inteiro: a nota entre duas
+        empresas do mesmo banco só aparecia numa delas. Recria a tabela com a unicidade por
+        empresa e ambiente e devolve à outra empresa a nota que faltava. Guarda uma cópia antes."""
+        antiga = "SELECT sql FROM sqlite_master WHERE type='table' AND name='notas' " \
+                 "AND sql LIKE '%id_dps TEXT UNIQUE%'"
+        if not self.con.execute(antiga).fetchone():
+            return
+        copia = self.caminho.with_name(f"{self.caminho.stem}_antes_da_0.9.11.db")
+        if not copia.exists():
+            parcial = copia.with_suffix(".parcial")
+            parcial.unlink(missing_ok=True)
+            self.con.copiar_para(parcial)
+            parcial.replace(copia)
+        criar = ESQUEMA[ESQUEMA.index("CREATE TABLE IF NOT EXISTS notas ("):]
+        criar = criar[:criar.index("\n);") + 3].replace("IF NOT EXISTS notas (", "notas_nova (", 1)
+        with self._transacao():
+            if not self.con.execute(antiga).fetchone():
+                return                          # outro processo migrou enquanto esperávamos
+            self.con.execute(criar)
+            colunas = [r["name"] for r in self.con.execute("PRAGMA table_info(notas)")]
+            lista = ", ".join(colunas)
+            self.con.execute(f"INSERT INTO notas_nova ({lista}) SELECT {lista} FROM notas")
+            self.con.execute("DROP TABLE notas")
+            self.con.execute("ALTER TABLE notas_nova RENAME TO notas")
+            copiadas = ", ".join(c for c in colunas if c not in ("id", "empresa_id", "origem", "serie",
+                                                                 "n_dps", "dps_xml", "mensagem"))
+            for origem, documento in (("recebida", "tomador_doc"), ("emitida", "prestador_doc")):
+                self.con.execute(
+                    f"INSERT OR IGNORE INTO notas (empresa_id, origem, {copiadas}) "
+                    f"SELECT e.id, '{origem}', {', '.join('n.' + c for c in copiadas.split(', '))} "
+                    f"FROM notas n JOIN empresas e ON e.cnpj = n.{documento} AND e.id <> n.empresa_id "
+                    "WHERE n.chave IS NOT NULL AND n.nfse_xml IS NOT NULL")
 
     def fechar(self):
         self.con.close()
@@ -299,6 +366,12 @@ class Banco:
             f"INSERT INTO empresas ({colunas}) VALUES ({marcas}) "
             f"ON CONFLICT(cnpj) DO UPDATE SET {atualiza}", dados)
         return self.empresa_por_cnpj(e.cnpj)
+
+    def atualizar_empresa(self, id_: int, **campos):
+        """Só os campos informados: quem emite não regrava por cima do que outro acabou de salvar."""
+        if campos:
+            sets = ", ".join(f"{k}=?" for k in campos)
+            self.con.execute(f"UPDATE empresas SET {sets} WHERE id=?", (*campos.values(), id_))
 
     def empresas(self) -> list[Empresa]:
         return [_de_linha(Empresa, r) for r in
@@ -349,6 +422,43 @@ class Banco:
 
     def ha_usuarios(self) -> bool:
         return self.con.execute("SELECT 1 FROM usuarios LIMIT 1").fetchone() is not None
+
+    # ------------------------------------------------------------ sessões da web
+    def criar_sessao(self, id_: str, usuario_id: int, validade_h: int = 24):
+        limite = (dt.datetime.now() - dt.timedelta(hours=validade_h)).isoformat(timespec="seconds")
+        self.con.execute("DELETE FROM sessoes WHERE criada_em < ?", (limite,))
+        self.con.execute("INSERT INTO sessoes (id, usuario_id, criada_em) VALUES (?, ?, ?)",
+                         (id_, usuario_id, _agora()))
+
+    def sessao_vale(self, id_: str, usuario_id: int) -> bool:
+        return self.con.execute("SELECT 1 FROM sessoes WHERE id=? AND usuario_id=?",
+                                (id_, usuario_id)).fetchone() is not None
+
+    def encerrar_sessao(self, id_: str):
+        self.con.execute("DELETE FROM sessoes WHERE id=?", (id_,))
+
+    def encerrar_sessoes(self, usuario_id: int, menos: str = ""):
+        """Derruba os logins do usuário (senha trocada, conta desativada), menos o atual."""
+        self.con.execute("DELETE FROM sessoes WHERE usuario_id=? AND id<>?", (usuario_id, menos))
+
+    # ------------------------------------------------------------ ficha de emissão (web)
+    def tomar_ficha(self, ficha: str) -> bool:
+        """True só para o primeiro envio do formulário; clique duplo e F5 recebem False."""
+        limite = (dt.datetime.now() - dt.timedelta(days=30)).isoformat(timespec="seconds")
+        self.con.execute("DELETE FROM fichas_emissao WHERE quando < ?", (limite,))
+        return self.con.execute("INSERT OR IGNORE INTO fichas_emissao (ficha, quando) VALUES (?, ?)",
+                                (ficha, _agora())).rowcount == 1
+
+    def ligar_ficha(self, ficha: str, nota_id: int):
+        self.con.execute("UPDATE fichas_emissao SET nota_id=? WHERE ficha=?", (nota_id, ficha))
+
+    def liberar_ficha(self, ficha: str):
+        """Nada foi gravado nem enviado (erro de validação): o formulário pode ser reenviado."""
+        self.con.execute("DELETE FROM fichas_emissao WHERE ficha=? AND nota_id IS NULL", (ficha,))
+
+    def nota_da_ficha(self, ficha: str) -> int | None:
+        r = self.con.execute("SELECT nota_id FROM fichas_emissao WHERE ficha=?", (ficha,)).fetchone()
+        return r[0] if r else None
 
     # ------------------------------------------------------------ auditoria
     def auditar(self, usuario: str, acao: str, detalhe: str = "", chave: str = "", ip: str = ""):
@@ -444,7 +554,8 @@ class Banco:
 
     # ------------------------------------------------------------ numeração
     def reservar_numero(self, empresa_id: int, ambiente: str, serie: str) -> int:
-        """Reserva o próximo nDPS de forma atômica. Número reservado nunca volta."""
+        """Reserva o próximo nDPS de forma atômica. Número reservado nunca volta, e número que
+        já tem nota neste banco é pulado (o "próximo" pode ter sido recuado no cadastro)."""
         with self._transacao():
             self.con.execute(
                 "INSERT OR IGNORE INTO numeracao (empresa_id, ambiente, serie, proximo) "
@@ -452,6 +563,14 @@ class Banco:
             n = self.con.execute(
                 "SELECT proximo FROM numeracao WHERE empresa_id=? AND ambiente=? AND serie=?",
                 (empresa_id, ambiente, serie)).fetchone()[0]
+            # Id da DPS: "DPS" + município(7) + tipo(1) + CNPJ(14) + série(5) + número(15)
+            usados = {r[0] for r in self.con.execute(
+                "SELECT CAST(substr(id_dps, 31, 15) AS INTEGER) FROM notas WHERE empresa_id=? "
+                "AND ambiente=? AND origem='emitida' AND substr(id_dps, 26, 5)=? "
+                "AND CAST(substr(id_dps, 31, 15) AS INTEGER) >= ?",
+                (empresa_id, ambiente, str(int(serie)).zfill(5), n))}
+            while n in usados:
+                n += 1
             self.con.execute(
                 "UPDATE numeracao SET proximo=? WHERE empresa_id=? AND ambiente=? AND serie=?",
                 (n + 1, empresa_id, ambiente, serie))
@@ -503,8 +622,20 @@ class Banco:
     def nota(self, id_: int) -> sqlite3.Row | None:
         return self.con.execute("SELECT * FROM notas WHERE id=?", (id_,)).fetchone()
 
-    def nota_por_chave(self, chave: str) -> sqlite3.Row | None:
-        return self.con.execute("SELECT * FROM notas WHERE chave=?", (chave,)).fetchone()
+    def nota_por_chave(self, chave: str, empresa_id: int | None = None,
+                       ambiente: str | None = None) -> sqlite3.Row | None:
+        """A nota da empresa/ambiente; sem eles, a primeira com essa chave."""
+        sql, args = "SELECT * FROM notas WHERE chave=?", [chave]
+        if empresa_id is not None:
+            sql += " AND empresa_id=?"; args.append(empresa_id)
+        if ambiente is not None:
+            sql += " AND ambiente=?"; args.append(ambiente)
+        return self.con.execute(sql + " ORDER BY id", args).fetchone()
+
+    def cancelar_por_chave(self, chave: str, mensagem: str):
+        """O cancelamento vale para a nota em todas as empresas deste banco."""
+        self.con.execute("UPDATE notas SET situacao='cancelada', mensagem=? WHERE chave=?",
+                         (mensagem, chave))
 
     def notas(self, empresa_id: int, ambiente: str, inicio: str = "", fim: str = "",
               origem: str = "", situacao: str = "", texto: str = "") -> list[sqlite3.Row]:
@@ -569,6 +700,21 @@ class Banco:
         return self.con.execute("SELECT * FROM eventos WHERE chave=? ORDER BY dh",
                                 (chave,)).fetchall()
 
+    # ------------------------------------------------------------ documentos que o app não leu
+    def guardar_pendente(self, empresa_id: int, ambiente: str, nsu: int, xml: bytes, erro: str):
+        self.con.execute(
+            "INSERT INTO documentos_pendentes (empresa_id, ambiente, nsu, xml, erro, quando) "
+            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(empresa_id, ambiente, nsu) DO UPDATE SET "
+            "xml=excluded.xml, erro=excluded.erro", (empresa_id, ambiente, nsu, xml, erro, _agora()))
+
+    def pendentes(self, empresa_id: int, ambiente: str) -> list[sqlite3.Row]:
+        return self.con.execute("SELECT * FROM documentos_pendentes WHERE empresa_id=? AND ambiente=? "
+                                "ORDER BY nsu", (empresa_id, ambiente)).fetchall()
+
+    def esquecer_pendente(self, empresa_id: int, ambiente: str, nsu: int):
+        self.con.execute("DELETE FROM documentos_pendentes WHERE empresa_id=? AND ambiente=? AND nsu=?",
+                         (empresa_id, ambiente, nsu))
+
     # ------------------------------------------------------------ util
     class _Tx:
         def __init__(self, con):
@@ -576,11 +722,25 @@ class Banco:
 
         def __enter__(self):
             self.con.trava.acquire()
-            self.con.execute("BEGIN IMMEDIATE")
+            try:
+                self.con.execute("BEGIN IMMEDIATE")
+            except BaseException:          # banco ocupado: sem soltar, as outras threads travam
+                self.con.trava.release()
+                raise
 
         def __exit__(self, tipo, *_):
             try:
-                self.con.execute("ROLLBACK" if tipo else "COMMIT")
+                if tipo:
+                    self.con.execute("ROLLBACK")
+                    return
+                try:
+                    self.con.execute("COMMIT")
+                except sqlite3.Error:      # disco cheio etc.: não deixar a transação aberta
+                    try:
+                        self.con.execute("ROLLBACK")
+                    except sqlite3.Error:
+                        pass
+                    raise
             finally:
                 self.con.trava.release()
 

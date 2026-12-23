@@ -142,7 +142,7 @@ def remover_empresa_teste(banco: Banco) -> bool:
         con.execute("DELETE FROM eventos WHERE chave IN (SELECT chave FROM notas WHERE empresa_id=?)",
                     (e.id,))
         for tabela in ("notas", "certificados", "numeracao", "controle_nsu", "empresa_tomadores",
-                       "config_email"):
+                       "config_email", "documentos_pendentes"):
             con.execute(f"DELETE FROM {tabela} WHERE empresa_id=?", (e.id,))
         for t in TOMADORES:                 # os fictícios, se nenhuma outra empresa os usa
             con.execute("DELETE FROM tomadores WHERE documento=? AND NOT EXISTS "

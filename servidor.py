@@ -22,6 +22,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -70,6 +71,49 @@ def _nomes_e_ips() -> tuple[set[str], set[str]]:
     return nomes, ips
 
 
+REDES_INTERNAS = ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16",
+                  "::1/128", "fc00::/7", "fe80::/10")
+
+
+def _limites_da_ac():
+    """A AC só vale para este servidor e para endereços de rede interna: se a chave vazar, não
+    serve para se passar por um site da internet nos PCs que confiam nela."""
+    from cryptography import x509
+    nomes, ips = _nomes_e_ips()
+    redes = [ipaddress.ip_network(r) for r in REDES_INTERNAS]
+    # Servidor com IP público (raro): entra só o endereço dele.
+    redes += [ipaddress.ip_network(i) for i in sorted(ips)
+              if not any(ipaddress.ip_address(i) in r for r in redes)]
+    return x509.NameConstraints(
+        permitted_subtrees=[x509.DNSName(n) for n in sorted({n.lower() for n in nomes})]
+        + [x509.IPAddress(r) for r in redes], excluded_subtrees=None)
+
+
+def _ler_chave_ac(pasta: Path) -> bytes | None:
+    """Chave da AC, cifrada com DPAPI desta máquina (ca.key.dpapi). A ca.key aberta das versões
+    até a 0.9.10 é cifrada na primeira leitura; a AC continua a mesma."""
+    from nfse_nacional import dpapi
+    aberta, cifrada = pasta / "ca.key", pasta / "ca.key.dpapi"
+    if cifrada.exists() and dpapi.disponivel():
+        return dpapi.decifrar(cifrada.read_bytes())
+    if not aberta.exists():
+        return None
+    pem = aberta.read_bytes()
+    _gravar_chave_ac(pasta, pem)
+    return pem
+
+
+def _gravar_chave_ac(pasta: Path, pem: bytes):
+    from nfse_nacional import dpapi
+    aberta, cifrada = pasta / "ca.key", pasta / "ca.key.dpapi"
+    if not dpapi.disponivel():
+        aberta.write_bytes(pem)
+        return
+    cifrada.write_bytes(dpapi.cifrar(pem))
+    if dpapi.decifrar(cifrada.read_bytes()) == pem:      # só apaga a aberta com a cifrada conferida
+        aberta.unlink(missing_ok=True)
+
+
 def _autoridade(pasta: Path):
     """Autoridade certificadora própria do servidor (ca.crt é o que cada PC passa a confiar).
 
@@ -82,10 +126,11 @@ def _autoridade(pasta: Path):
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
     from cryptography.x509.oid import NameOID
-    ca_crt, ca_key = pasta / "ca.crt", pasta / "ca.key"
-    if ca_crt.exists() and ca_key.exists():
+    ca_crt = pasta / "ca.crt"
+    pem = _ler_chave_ac(pasta)
+    if ca_crt.exists() and pem:
         return (x509.load_pem_x509_certificate(ca_crt.read_bytes()),
-                serialization.load_pem_private_key(ca_key.read_bytes(), None))
+                serialization.load_pem_private_key(pem, None))
     chave = rsa.generate_private_key(public_exponent=65537, key_size=3072)
     nome = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,
                                          f"NFS-e Nacional - AC local de {socket.gethostname()}"),
@@ -101,9 +146,10 @@ def _autoridade(pasta: Path):
                                          key_agreement=False, key_cert_sign=True, crl_sign=True,
                                          encipher_only=False, decipher_only=False), critical=True)
             .add_extension(ski, critical=False)
+            .add_extension(_limites_da_ac(), critical=True)
             .sign(chave, hashes.SHA256()))
-    ca_key.write_bytes(chave.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                                           serialization.NoEncryption()))
+    _gravar_chave_ac(pasta, chave.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                                serialization.NoEncryption()))
     ca_crt.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     return cert, chave
 
@@ -175,7 +221,10 @@ def certificado_https(pasta: Path) -> tuple[Path, Path]:
 
 def confiar_neste_pc(pasta: Path) -> int:
     """Instala a AC local em Raiz Confiável do usuário atual (o Windows pede confirmação)."""
-    certificado_https(pasta)
+    if not (pasta / "ca.crt").exists():
+        # Criar a AC aqui a deixaria numa pasta que o servidor ainda não protegeu.
+        print("O servidor ainda não gerou o certificado. Rode a opção 1 ou 3 do NFSE_Servidor.bat antes.")
+        return 1
     r = subprocess.run(["certutil", "-user", "-addstore", "Root", str(pasta / "ca.crt")])
     return r.returncode
 
@@ -205,15 +254,20 @@ def backup(banco_arq: Path, destinos: list[Path], manter: int = 14):
 
 
 def sincronizar_todas(banco: Banco):
+    from nfse_nacional.demo import eh_teste
     from nfse_nacional.servico import Emissor, tomadores_de_notas
     import dataclasses
     for e in banco.empresas():
+        if eh_teste(e):
+            continue                            # fictícia: não fala com o sistema nacional
         try:
             cert = cofre.certificado_ativo(banco, e)
             em = Emissor(banco, dataclasses.replace(e, ambiente="producao"), cert, usuario="agendador")
             n = em.sincronizar()
             tomadores_de_notas(banco, e.id)
             log.info("sincronização automática %s: %s documento(s)", e.cnpj, n)
+            if em.falhas:
+                log.warning("sincronização automática %s: %s", e.cnpj, em.resumo_falhas())
         except Exception:      # noqa: BLE001
             log.exception("sincronização automática falhou para %s", e.cnpj)
 
@@ -302,10 +356,36 @@ def importar_dados_desktop():
     print(f"Dados copiados para {destino}: {n} certificado(s) com senha no cofre do servidor.")
 
 
+def xml_da_tarefa(porta: int) -> str:
+    """Definição da tarefa agendada. Pelos parâmetros do schtasks ela herda dois padrões ruins
+    para um servidor: é encerrada depois de 72 horas e não inicia com o notebook na bateria."""
+    from xml.sax.saxutils import escape
+    exe, *resto = _executavel()
+    argumentos = " ".join([f'"{a}"' for a in resto] + ["rodar", "--porta", str(porta)])
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Servidor web interno da NFS-e Nacional</Description></RegistrationInfo>
+  <Triggers><BootTrigger><Enabled>true</Enabled></BootTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RestartOnFailure><Interval>PT1M</Interval><Count>10</Count></RestartOnFailure>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>{escape(exe)}</Command><Arguments>{escape(argumentos)}</Arguments></Exec></Actions>
+</Task>
+"""
+
+
 def instalar_servico(porta: int):
-    exe = " ".join(f'"{p}"' for p in _executavel())
-    r = _cmd("schtasks", "/Create", "/TN", NOME_TAREFA, "/SC", "ONSTART", "/RU", "SYSTEM",
-             "/RL", "HIGHEST", "/F", "/TR", f"{exe} rodar --porta {porta}")
+    with tempfile.TemporaryDirectory() as tmp:
+        arq = Path(tmp) / "tarefa.xml"
+        arq.write_text(xml_da_tarefa(porta), encoding="utf-16")
+        r = _cmd("schtasks", "/Create", "/TN", NOME_TAREFA, "/XML", str(arq), "/F")
     if r.returncode != 0:
         raise SystemExit(f"Falhou ao criar a tarefa (rode como administrador): {r.stderr or r.stdout}")
     _cmd("netsh", "advfirewall", "firewall", "delete", "rule", f"name={NOME_TAREFA}")
