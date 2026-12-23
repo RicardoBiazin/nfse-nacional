@@ -175,6 +175,11 @@ Não testado ainda contra o servidor real: precisa de um certificado A1 ICP-Bras
 - Executáveis publicados em GitHub Releases.
 
 
+## Web 0.1.8 — 23/12/2026
+
+- Dependências atualizadas para corrigir alertas de segurança (`npm audit` sem pendências):
+  dompurify 3.5.2 e vite 8.4.5. O funcionamento do site e o layout do DANFSe não mudam.
+
 ## 0.9.11 — 23/12/2026
 
 Correções de uma revisão completa do programa. **Ao abrir, o banco é convertido** (a cópia de
