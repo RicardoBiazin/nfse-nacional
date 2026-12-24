@@ -242,7 +242,7 @@ class Sefin(SessaoFalsa):
         nfse = etree.fromstring(nfse_de(xml, chave=chave, numero=str(n), emitente=doc))
         nfse.set("versao", versao)
         nfse = etree.tostring(nfse)
-        self.guardadas[base, inf.get("Id")] = (chave, nfse)
+        self.guardadas[base, inf.get("Id").removeprefix("DPS")] = (chave, nfse)
         return resposta(201, {"chaveAcesso": chave, "nfseXmlGZipB64": compactacao.para_gzip_b64(nfse)})
 
     def _dps(self, base, url):

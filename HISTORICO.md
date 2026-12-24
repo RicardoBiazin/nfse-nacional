@@ -175,6 +175,15 @@ Não testado ainda contra o servidor real: precisa de um certificado A1 ICP-Bras
 - Executáveis publicados em GitHub Releases.
 
 
+## 0.10.1 — 23/12/2026
+
+- **Nota "indefinida" agora é resolvida.** Quando a conexão caía no envio, o programa consultava a DPS
+  com o identificador no formato errado e o sistema nacional recusava (E2400), nos dois leiautes. A nota
+  ficava "indefinida" e o Reconsultar mostrava erro. Nenhuma nota era duplicada nem perdida. Quem tem
+  nota nessa situação deve atualizar e usar **Reconsultar**.
+- **Leiaute 1.02 testado na Produção Restrita:** nota autorizada, XML válido no schema oficial, DANFSe,
+  consulta pela DPS e pela chave e reconsulta. Falta testar CNPJ com letras, IBS/CBS e cancelamento.
+
 ## 0.10.0 — 23/12/2026
 
 **Leiaute 1.02 (NT 009) e CNPJ com letras**, no desktop, na linha de comando e na versão de rede.

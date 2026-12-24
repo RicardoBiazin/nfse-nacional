@@ -50,15 +50,20 @@ class ClienteSefin:
         return de_gzip_b64(campo(dados, "nfseXmlGZipB64"))
 
     # ------------------------------------------------------------ DPS
+    def _url_dps(self, id_dps: str) -> str:
+        """O caminho leva só os 42 caracteres: com o "DPS" do atributo Id a Sefin responde
+        400/E2400 (conferido na Produção Restrita em 23/12/2026; o manual não avisa)."""
+        return self._url(f"dps/{id_dps.removeprefix('DPS')}")
+
     def chave_por_dps(self, id_dps: str) -> str | None:
         """GET /dps/{id}: chave da NFS-e gerada pela DPS, ou None se não houver."""
-        r = self.s.get(self._url(f"dps/{id_dps}"), timeout=TIMEOUT)
+        r = self.s.get(self._url_dps(id_dps), timeout=TIMEOUT)
         if r.status_code == 404:
             return None
         return campo(json_ou_erro(r), "chaveAcesso") or None
 
     def dps_existe(self, id_dps: str) -> bool:
-        r = self.s.head(self._url(f"dps/{id_dps}"), timeout=TIMEOUT)
+        r = self.s.head(self._url_dps(id_dps), timeout=TIMEOUT)
         if r.status_code == 404:
             return False
         if r.ok:

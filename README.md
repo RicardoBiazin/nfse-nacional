@@ -151,9 +151,12 @@ mostram a nota do primeiro envio em vez de emitir outra.
 - `totTrib`: não optante usa `pTotTrib`, MEI `indTotTrib=0`, ME/EPP `pTotTribSN` (E0710–E0713).
 - Com `tpEmit=1` o nome do prestador **não** pode ir na DPS (E0121).
 - **Cada leiaute tem o seu endereço na Sefin.** Produção: `/SefinNacional` (1.01) e `/v2` (1.02);
-  Produção Restrita: `/SefinNacional` (1.01) e `/API/SefinNacional` (1.02). Consultar uma DPS no
-  endereço do outro leiaute diz que ela não existe, e reenviar por causa disso duplicaria a nota:
-  o endereço vem sempre da versão gravada no XML.
+  Produção Restrita: `/SefinNacional` (1.01) e `/API/SefinNacional` (1.02). O endereço vem
+  sempre da versão gravada no XML. Na Produção Restrita os dois endereços acham a mesma nota; na
+  Produção isso não foi conferido, e consultar no errado poderia dizer que a nota não existe.
+- **`GET /dps/{id}` quer só os 42 caracteres**, sem o "DPS" do atributo `Id`; com ele responde 400
+  (E2400 "Identificador mal formado"). O manual não avisa.
+- A chave de acesso do 1.02 pode ter letras no fim mesmo quando o CNPJ é todo numérico.
 - **ADN no 1.02:** a sincronização ainda usa só o endereço do 1.01 (`adn.nfse.gov.br/contribuintes`).
   O governo publica também `adn.nfse.gov.br/v2`, cuja documentação só abre com certificado.
 - No 1.02 `finNFSe` e `indDest` subiram para `infDPS` (obrigatórios mesmo sem IBS/CBS), `xDescServ`
@@ -163,7 +166,8 @@ mostram a nota do primeiro envio em vez de emitir outra.
 
 ## Pendências
 
-- Leiaute 1.02 conferido com os XSDs oficiais e uma Sefin simulada; falta uma emissão no sistema real.
+- Leiaute 1.02 emitido, consultado e reconsultado na Produção Restrita em 23/12/2026, com CNPJ numérico
+  e optante do Simples. Falta testar no sistema real: CNPJ com letras, grupo IBS/CBS e cancelamento.
 - Conferir se o ADN entrega as notas **recebidas** no 1.02 pelo endereço atual ou só pelo `/v2`. Até lá,
   se uma nota dessas não aparecer ao sincronizar, importe o XML ou o PDF do DANFSe.
 - Do 1.02 ainda não há tela para: serviços 99.02 a 99.05 (locação e cessão de bens, condomínios),

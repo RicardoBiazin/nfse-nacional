@@ -66,6 +66,9 @@ class SessaoFalsa:
 
     def _req(self, metodo, url, **kw):
         self.chamadas.append((metodo, url, kw))
+        if "/dps/" in url and not re.search(r"/dps/\d{8}[0-9A-Z]{14}\d{20}$", url):      # como a Sefin real
+            return resposta(400, {"erro": {"codigo": "E2400", "descricao": "Identificador mal formado. "
+                                           "O ID da DPS deve conter 42 números."}})
         for m, p, f in self.rotas:
             if m == metodo and p.search(url):
                 return f(url, kw)
@@ -152,7 +155,7 @@ def test_timeout_recupera_pela_dps(banco, empresa, certificado):
         enviado["dps"] = compactacao.de_gzip_b64(k["json"]["dpsXmlGZipB64"])
         raise requests.ReadTimeout("demorou")
     s.rota("POST", r"/nfse$", timeout)
-    s.rota("GET", r"/dps/DPS\d{42}$", lambda u, k: resposta(200, {"chaveAcesso": CHAVE}))
+    s.rota("GET", r"/dps/\d{42}$", lambda u, k: resposta(200, {"chaveAcesso": CHAVE}))
     s.rota("GET", rf"/nfse/{CHAVE}$", lambda u, k: resposta(200, {
         "nfseXmlGZipB64": compactacao.para_gzip_b64(nfse_de(enviado["dps"]))}))
     r = Emissor(banco, empresa, certificado, sessao=s).emitir(dados())
