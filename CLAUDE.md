@@ -16,7 +16,10 @@ Nacional e no ADN. Python 3.13, venv em `.venv`.
 
 ## Mapa
 
-- `dps.py` monta o XML (ordem do XSD 1.01); `assinatura.py` XMLDSig próprio; `validacao.py` XSD
+- `dps.py` monta o XML nos leiautes 1.01 e 1.02 (ordem do XSD de cada um); `assinatura.py` XMLDSig
+  próprio; `validacao.py` XSD (escolhe pelo atributo `versao` do XML)
+- `documento.py` CNPJ/CPF: `normalizar_doc()`, dígito e máscara. CNPJ pode ter letras: documento de
+  pessoa nunca passa por `so_digitos()` nem é testado com `isdigit()`
 - `cliente_sefin.py` / `cliente_adn.py` HTTP; `cliente_http.py` mTLS e erros
 - `servico.py` orquestra (emissão idempotente, cancelamento, sincronização NSU)
 - `banco.py` SQLite em `%LOCALAPPDATA%\NFSE_Nacional` (env `NFSE_NACIONAL_DADOS` sobrepõe)
@@ -29,7 +32,7 @@ Nacional e no ADN. Python 3.13, venv em `.venv`.
   (conftest troca `consultas._get`)
 - `email_nfse.py` envio por SMTP da empresa (tabelas `config_email` e `envios_email`; senha no
   cofre sob `smtp:<empresa_id>`)
-- `schemas/` XSDs oficiais v1.01 (não editar à mão; as âncoras `^$` são tratadas no carregamento)
+- `schemas/` XSDs oficiais v1.01 e v1.02 (não editar à mão; as âncoras `^$` são tratadas no carregamento)
 
 ## Versão web (`web/`)
 
@@ -47,6 +50,9 @@ Nacional e no ADN. Python 3.13, venv em `.venv`.
   `xmlns=""` espúrio em subelemento e a Sefin recusa a assinatura. O teste com `xmlsec` pega isso.
 - Nota é única por empresa + ambiente (`id_dps` e `chave`): o Id da DPS não traz o ambiente e a
   mesma NFS-e pode ser de duas empresas do banco. Toda busca por chave passa `empresa_id` e `ambiente`.
+- Cada leiaute tem o seu endereço na Sefin (`Ambiente.url_sefin`). O da nota gravada sai do XML dela
+  (`Emissor._versao`), nunca do cadastro da empresa: consultar no outro diria que a DPS não existe.
+- O XML do 1.01 não pode mudar por causa do 1.02: empresa e tomador com CNPJ numérico seguem no 1.01.
 - `autorizada` só com a NFS-e em mãos e vinda da mesma DPS; na dúvida é `indefinida`.
 - Na web, rota que fala com a rede é `def` (thread), nunca `async def`; POST que emite toma a ficha.
 - Padrão de ambiente é Produção Restrita; produção exige confirmação explícita na interface.

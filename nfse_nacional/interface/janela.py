@@ -110,7 +110,7 @@ class Janela(QMainWindow):
         caixa.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
         caixa.setText(
             f"<b>NFS-e Nacional {VERSAO}</b><br><br>Emissão (Sefin Nacional) e consulta (ADN) "
-            "da NFS-e Padrão Nacional.<br>Leiaute DPS 1.01 · DANFSe conforme NT 008/2026.<br><br>"
+            "da NFS-e Padrão Nacional.<br>Leiautes DPS 1.01 e 1.02 (CNPJ com letras) · DANFSe conforme NT 008/2026.<br><br>"
             f"Criado por <b>{AUTOR}</b> · <a href=\"{SITE_AUTOR}\">biazin.com.br</a><br>"
             f"Projeto: <a href=\"{URL_PROJETO}\">{URL_PROJETO}</a><br>"
             "Código aberto, licença AGPL-3.0.")

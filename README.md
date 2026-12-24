@@ -9,8 +9,9 @@ direto nas APIs do governo, sem provedor intermediário:
   e eventos.
 - **DANFSe** gerado no próprio app, conforme a NT 008/2026 (a API do governo foi suspensa).
 
-Leiaute **DPS 1.01** (XSD de 09/02/2026, com o grupo IBS/CBS opcional). Começa em
-**Produção Restrita**; produção só por escolha explícita no cadastro da empresa.
+Leiautes **DPS 1.01** (XSD de 09/02/2026) e **1.02** (NT 009, XSD de 08/12/2026), este com
+**CNPJ alfanumérico**; o programa escolhe o leiaute sozinho. Começa em **Produção Restrita**;
+produção só por escolha explícita no cadastro da empresa.
 
 | | |
 |---|---|
@@ -94,6 +95,20 @@ em outro computador é preciso importar o certificado de novo e sincronizar o AD
 6. **Tema** (menu do desktop ou rodapé da versão web): Claro, Escuro, Sunset ou Azul claro; sem
    escolha, segue o modo claro/escuro do Windows.
 
+### Leiaute 1.02 e CNPJ com letras
+
+O CNPJ novo pode ter letras (ex.: `12.ABC.345/01DE-35`). Digite-o como qualquer outro, com ou sem
+pontuação, em maiúsculas ou minúsculas: o dígito verificador é conferido na hora.
+
+- **Automático (padrão):** a nota sai no leiaute 1.01, como antes, e passa para o 1.02 quando o CNPJ
+  da empresa ou o do tomador tem letras (o 1.01 não aceita letras).
+- **Sempre 1.02:** em *Configurar empresa > Identificação > Leiaute da DPS*, na página *Empresa* da
+  versão web ou com `empresa-config CNPJ leiaute=1.02` (`leiaute=` volta ao automático).
+- No 1.02 o **IBS/CBS é obrigatório** desde a competência 10/2026 (optante do Simples: 2027). Preencha
+  indicador da operação, CST e classificação tributária em *Serviço padrão*; sem isso o programa
+  avisa antes de enviar.
+- Reconsulta e cancelamento seguem o leiaute em que a nota foi emitida, mesmo que o cadastro mude.
+
 ### Linha de comando
 
 ```powershell
@@ -135,10 +150,24 @@ mostram a nota do primeiro envio em vez de emitir outra.
   `regras.aliquota_exigida()` decide; marque o convênio no cadastro (ou "Consultar").
 - `totTrib`: não optante usa `pTotTrib`, MEI `indTotTrib=0`, ME/EPP `pTotTribSN` (E0710–E0713).
 - Com `tpEmit=1` o nome do prestador **não** pode ir na DPS (E0121).
+- **Cada leiaute tem o seu endereço na Sefin.** Produção: `/SefinNacional` (1.01) e `/v2` (1.02);
+  Produção Restrita: `/SefinNacional` (1.01) e `/API/SefinNacional` (1.02). Consultar uma DPS no
+  endereço do outro leiaute diz que ela não existe, e reenviar por causa disso duplicaria a nota:
+  o endereço vem sempre da versão gravada no XML.
+- **ADN no 1.02:** a sincronização ainda usa só o endereço do 1.01 (`adn.nfse.gov.br/contribuintes`).
+  O governo publica também `adn.nfse.gov.br/v2`, cuja documentação só abre com certificado.
+- No 1.02 `finNFSe` e `indDest` subiram para `infDPS` (obrigatórios mesmo sem IBS/CBS), `xDescServ`
+  foi para o fim de `cServ`, `CST`/`cClassTrib` saíram de `gIBSCBS`, e `cIndOp` não pode ir com
+  CST 400, 410 e 820 (E0859).
+- **Dígito do CNPJ com letras:** o mesmo módulo 11, com cada posição valendo o código ASCII menos 48.
 
 ## Pendências
 
-- Leiaute **1.02** (NT 009) com CNPJ alfanumérico: o programa ainda emite e valida no 1.01.
+- Leiaute 1.02 conferido com os XSDs oficiais e uma Sefin simulada; falta uma emissão no sistema real.
+- Conferir se o ADN entrega as notas **recebidas** no 1.02 pelo endereço atual ou só pelo `/v2`. Até lá,
+  se uma nota dessas não aparecer ao sincronizar, importe o XML ou o PDF do DANFSe.
+- Do 1.02 ainda não há tela para: serviços 99.02 a 99.05 (locação e cessão de bens, condomínios),
+  destinatário diferente do tomador, ajustes da base de cálculo e notas de crédito/débito.
 - Substituição de NFS-e pela interface (o modelo `DPS.ch_substituida` já existe).
 - Tomador estrangeiro, intermediário, obra e retenções federais não têm campo na tela.
 

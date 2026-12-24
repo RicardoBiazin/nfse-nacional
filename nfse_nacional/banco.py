@@ -36,7 +36,8 @@ CREATE TABLE IF NOT EXISTS empresas (
     p_aliq TEXT NOT NULL DEFAULT '',
     ibs_c_ind_op TEXT NOT NULL DEFAULT '',
     ibs_cst TEXT NOT NULL DEFAULT '',
-    ibs_c_class_trib TEXT NOT NULL DEFAULT ''
+    ibs_c_class_trib TEXT NOT NULL DEFAULT '',
+    leiaute TEXT NOT NULL DEFAULT ''    -- '' = automático | '1.02' = sempre
 );
 CREATE TABLE IF NOT EXISTS certificados (
     id INTEGER PRIMARY KEY,
@@ -210,6 +211,7 @@ class Empresa:
     ibs_c_ind_op: str = ""
     ibs_cst: str = ""
     ibs_c_class_trib: str = ""
+    leiaute: str = ""        # "" = 1.01, ou 1.02 quando um CNPJ da nota tem letras; "1.02" = sempre
     id: int | None = None
 
 
@@ -311,12 +313,23 @@ class Banco:
         self.con.execute("PRAGMA journal_mode=WAL")
         self._migrar_notas_por_empresa()
         self.con.executescript(ESQUEMA)
+        self._criar_coluna("empresas", "leiaute", "TEXT NOT NULL DEFAULT ''")      # 0.10.0
         # Até a 0.7.1 a lista de tomadores era única para todas as empresas: liga cada
         # tomador às empresas que já emitiram nota para ele.
         self.con.execute(
             "INSERT OR IGNORE INTO empresa_tomadores (empresa_id, documento) "
             "SELECT DISTINCT empresa_id, tomador_doc FROM notas "
             "WHERE origem='emitida' AND COALESCE(tomador_doc, '') <> ''")
+
+    def _criar_coluna(self, tabela: str, coluna: str, tipo: str):
+        """Coluna nova em banco de versão anterior. O CREATE TABLE IF NOT EXISTS não a acrescenta."""
+        def existe():
+            return any(r["name"] == coluna for r in self.con.execute(f"PRAGMA table_info({tabela})"))
+        if existe():
+            return
+        with self._transacao():
+            if not existe():                    # outro processo pode ter criado enquanto esperávamos
+                self.con.execute(f"ALTER TABLE {tabela} ADD COLUMN {coluna} {tipo}")
 
     def _migrar_notas_por_empresa(self):
         """Até a 0.9.10 `chave` e `id_dps` eram únicos no banco inteiro: a nota entre duas

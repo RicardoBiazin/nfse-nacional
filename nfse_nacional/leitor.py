@@ -61,6 +61,11 @@ def tipo_documento(xml) -> str:
     return etree.QName(_parse(xml)).localname
 
 
+def versao_leiaute(xml) -> str:
+    """Atributo versao da raiz (NFSe, DPS ou evento): "1.00", "1.01", "1.02"."""
+    return _parse(xml).get("versao", "")
+
+
 def ler_nfse(xml) -> ResumoNFSe:
     raiz = _parse(xml)
     inf = raiz.find("n:infNFSe", N)
@@ -125,12 +130,14 @@ def tipo_ambiente(xml) -> str:
 
 
 def chaves_em_pdf(pdf: bytes) -> list[str]:
-    """Chaves de acesso (50 dígitos) encontradas no texto de um DANFSe em PDF."""
+    """Chaves de acesso (50 posições) encontradas no texto de um DANFSe em PDF."""
     import io
     import re
 
     from pypdf import PdfReader
 
+    from .documento import cnpj_valido
+    from .eventos import CHAVE_NFSE
     from .tabelas import UF_POR_CODIGO
     texto = "\n".join(p.extract_text() or "" for p in PdfReader(io.BytesIO(pdf)).pages)
     # 1º: a chave inteira, isolada (DANFSe do app e do portal).
@@ -139,6 +146,14 @@ def chaves_em_pdf(pdf: bytes) -> list[str]:
         # PDFs de outros sistemas às vezes quebram a chave com espaços (blocos de 4).
         for bloco in re.findall(r"(?<![\d])(?:\d{4}\s){12}\d{2}(?![\d])", texto):
             achadas.append(re.sub(r"\s", "", bloco))
+    # Emitente com letras no CNPJ: a chave também tem letras. O CNPJ de dentro dela (posições
+    # 10 a 23) precisa conferir, para um texto comprido qualquer não passar por chave.
+    for padrao in (r"(?<![0-9A-Z])[0-9A-Z]{50}(?![0-9A-Z])",
+                   r"(?<![0-9A-Z])(?:[0-9A-Z]{4}\s){12}[0-9A-Z]{2}(?![0-9A-Z])"):
+        for bruta in re.findall(padrao, texto):
+            c = re.sub(r"\s", "", bruta)
+            if not c.isdigit() and CHAVE_NFSE.fullmatch(c) and (c[8] == "1" or cnpj_valido(c[9:23])):
+                achadas.append(c)
     chaves: list[str] = []
     for c in achadas:
         # Chave de NFS-e começa pelo código IBGE do município emissor.

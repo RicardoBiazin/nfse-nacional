@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import datetime as dt
+import re
 
 from lxml import etree
 
 from . import VERSAO
 from .config import NS_NFSE, VERSAO_LEIAUTE
-from .dps import agora_brasilia, so_digitos, texto
+from .documento import eh_cnpj, normalizar_doc
+from .dps import agora_brasilia, texto
 
 TIPO_CANCELAMENTO = "101101"
 MOTIVOS_CANCELAMENTO = {
@@ -15,6 +17,11 @@ MOTIVOS_CANCELAMENTO = {
     "2": "Serviço não Prestado",
     "9": "Outros",
 }
+
+
+# TSChaveNFSe do 1.02: município(7) + ambiente(1) + tipo de inscrição(1) + CNPJ/CPF(14) +
+# número(13) + AAMM(4) + série(5) + código(4) + DV(1). Toda chave numérica também cabe nela.
+CHAVE_NFSE = re.compile(r"[0-9]{9}[0-9A-Z]{14}[0-9]{22}[0-9A-Z]{4}[0-9]")
 
 
 def montar_id_ped_reg(chave: str, tipo_evento: str) -> str:
@@ -30,10 +37,11 @@ def _sub(pai, nome, valor=None):
 
 
 def pedido_cancelamento(chave: str, documento_autor: str, c_motivo: str, x_motivo: str,
-                        tp_amb: str = "2", dh_evento: dt.datetime | None = None
-                        ) -> etree._Element:
-    if len(chave) != 50 or not chave.isdigit():
-        raise ValueError("Chave de acesso deve ter 50 dígitos.")
+                        tp_amb: str = "2", dh_evento: dt.datetime | None = None,
+                        versao: str = VERSAO_LEIAUTE) -> etree._Element:
+    """`versao`: a do leiaute da nota que está sendo cancelada."""
+    if not CHAVE_NFSE.fullmatch(chave):
+        raise ValueError("Chave de acesso deve ter 50 posições.")
     if c_motivo not in MOTIVOS_CANCELAMENTO:
         raise ValueError("Motivo de cancelamento deve ser 1, 2 ou 9.")
     x_motivo = texto(x_motivo)
@@ -41,14 +49,14 @@ def pedido_cancelamento(chave: str, documento_autor: str, c_motivo: str, x_motiv
         raise ValueError("A justificativa deve ter entre 15 e 255 caracteres.")
 
     raiz = etree.Element(f"{{{NS_NFSE}}}pedRegEvento", nsmap={None: NS_NFSE})
-    raiz.set("versao", VERSAO_LEIAUTE)
+    raiz.set("versao", versao)
     inf = _sub(raiz, "infPedReg")
     inf.set("Id", montar_id_ped_reg(chave, TIPO_CANCELAMENTO))
     _sub(inf, "tpAmb", tp_amb)
     _sub(inf, "verAplic", f"NFSE_Nacional {VERSAO}"[:20])
     _sub(inf, "dhEvento", (dh_evento or agora_brasilia()).isoformat(timespec="seconds"))
-    doc = so_digitos(documento_autor)
-    _sub(inf, "CNPJAutor" if len(doc) == 14 else "CPFAutor", doc)
+    doc = normalizar_doc(documento_autor)
+    _sub(inf, "CNPJAutor" if eh_cnpj(doc) else "CPFAutor", doc)
     _sub(inf, "chNFSe", chave)
     ev = _sub(inf, f"e{TIPO_CANCELAMENTO}")
     _sub(ev, "xDesc", "Cancelamento de NFS-e")

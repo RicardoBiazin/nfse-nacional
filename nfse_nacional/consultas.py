@@ -13,6 +13,7 @@ from dataclasses import dataclass
 import requests
 
 from . import VERSAO
+from .documento import cnpj_valido, formatar_doc, normalizar_doc
 from .dps import so_digitos
 
 TEMPO = 12
@@ -191,22 +192,12 @@ def _acentuar(cad: Cadastro, sessao=None):
         end.c_mun, end.municipio = pelo_cep.c_mun, pelo_cep.municipio
 
 
-def cnpj_valido(cnpj: str) -> bool:
-    cnpj = so_digitos(cnpj)
-    if len(cnpj) != 14 or cnpj == cnpj[0] * 14:
-        return False
-    for tam in (12, 13):
-        pesos = list(range(tam - 7, 1, -1)) + list(range(9, 1, -1))
-        dv = sum(int(c) * p for c, p in zip(cnpj[:tam], pesos)) % 11
-        if int(cnpj[tam]) != (0 if dv < 2 else 11 - dv):
-            return False
-    return True
-
-
 def consultar_cnpj(cnpj: str, sessao=None) -> Cadastro:
-    cnpj = so_digitos(cnpj)
+    cnpj = normalizar_doc(cnpj)
     if not cnpj_valido(cnpj):
-        raise ErroConsulta("CNPJ inválido (confira os dígitos).")
+        raise ErroConsulta("CNPJ inválido (confira os dígitos)."
+                           if cnpj.isdigit() or not cnpj else
+                           "CNPJ inválido (confira letras e números: O e 0, I e 1 se parecem).")
     falhas = []
     for fonte in (_cnpj_brasilapi, _cnpj_cnpjws):
         try:
@@ -215,7 +206,7 @@ def consultar_cnpj(cnpj: str, sessao=None) -> Cadastro:
             falhas.append(str(erro))
             continue
         if cad is None:
-            raise ErroConsulta(f"CNPJ {cnpj} não encontrado na base da Receita.")
+            raise ErroConsulta(f"CNPJ {formatar_doc(cnpj)} não encontrado na base da Receita.")
         _acentuar(cad, sessao)
         return cad
     raise ErroConsulta("Não consegui consultar o CNPJ agora (sem internet ou serviço fora do ar).\n"

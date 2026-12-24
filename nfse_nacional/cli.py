@@ -24,6 +24,8 @@ from pathlib import Path
 from . import VERSAO, cofre
 from .banco import Banco, Empresa, Tomador
 from .cliente_http import ErroApi
+from .config import VERSAO_CNPJ_ALFA
+from .documento import normalizar_doc
 from .servico import (PERCENTUAIS, DadosNota, Emissor, ErroValidacao, danfse_local,
                       percentual_do_cadastro)
 from .valores import ler_percentual, ler_valor
@@ -44,6 +46,7 @@ def dados_de_json(caminho: str) -> DadosNota:
     tom = bruto.pop("tomador", None)
     if tom:
         bruto["tomador"] = Tomador(**tom)
+        bruto["tomador"].documento = normalizar_doc(bruto["tomador"].documento)
     for campo, ler in (("v_serv", ler_valor), ("v_desc_incond", ler_valor), ("v_desc_cond", ler_valor),
                        ("p_aliq", ler_percentual), ("p_tot_trib_sn", ler_percentual)):
         if campo in bruto:
@@ -134,11 +137,16 @@ def main(argv=None) -> int:
     except ErroApi as e:
         print(f"Erro da API: {e}", file=sys.stderr)
         return 3
+    except (ValueError, OSError) as e:      # valor recusado, empresa de teste, arquivo ausente, rede
+        print(f"Erro: {e}", file=sys.stderr)
+        return 1
     finally:
         banco.fechar()
 
 
 def _executar(a, banco: Banco) -> int:
+    if getattr(a, "cnpj", None):
+        a.cnpj = normalizar_doc(a.cnpj)
     if a.cmd == "empresa-importar":
         from .certificado import Certificado
         previa = Certificado.de_arquivo(a.pfx, a.senha)
@@ -170,6 +178,8 @@ def _executar(a, banco: Banco) -> int:
             campo, _, valor = par.partition("=")
             if campo not in validos:
                 raise SystemExit(f"Campo inválido: {campo}. Válidos: {', '.join(sorted(validos))}")
+            if campo == "leiaute" and valor not in ("", VERSAO_CNPJ_ALFA):
+                raise SystemExit(f"leiaute: use {VERSAO_CNPJ_ALFA} (sempre) ou vazio (automático)")
             if campo == "convenio_ativo":
                 valor = None if valor == "" else int(valor)
             if campo in PERCENTUAIS:
@@ -204,10 +214,10 @@ def _executar(a, banco: Banco) -> int:
     em = abrir_emissor(banco, a.cnpj)
     if a.cmd == "simular":
         dados = dados_de_json(a.json)
-        xml = em.preparar(em.montar_dps(dados, banco.proximo_numero(
-            em.empresa.id, em.empresa.ambiente, em.empresa.serie)))
-        Path(a.saida).write_bytes(xml)
-        print(f"DPS válida e assinada gravada em {a.saida} (nada foi enviado).")
+        dps = em.montar_dps(dados, banco.proximo_numero(
+            em.empresa.id, em.empresa.ambiente, em.empresa.serie))
+        Path(a.saida).write_bytes(em.preparar(dps))
+        print(f"DPS válida e assinada (leiaute {dps.versao}) gravada em {a.saida} (nada foi enviado).")
     elif a.cmd == "emitir":
         r = em.emitir(dados_de_json(a.json))
         print(f"nota #{r.nota_id}: {r.situacao} {r.numero} {r.chave} {r.mensagem}".strip())

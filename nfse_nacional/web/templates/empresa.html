@@ -36,6 +36,7 @@
       <input type="hidden" name="proximo_mostrado" value="{{ prox }}">
       <span class="desc">da série e do ambiente salvos; mude só se já emitiu por outro sistema</span></div>
     {{ escolha('ambiente', 'Ambiente de emissão', empresa.ambiente, [('producao_restrita','Produção Restrita (testes)'),('producao','PRODUÇÃO (vale imposto)')]) }}
+    {{ escolha('leiaute', 'Leiaute da DPS', empresa.leiaute, [('','Automático: 1.01, ou 1.02 se houver CNPJ com letras'),('1.02','Sempre 1.02')]) }}
   </div>
   {% if pode('admin') and empresa.ambiente != 'producao' %}
   <label style="display:flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" name="confirmo_producao" value="1" style="width:auto">

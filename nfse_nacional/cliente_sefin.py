@@ -8,7 +8,7 @@ import requests
 from .cliente_http import (TIMEOUT, ErroApi, Mensagem, campo, json_ou_erro,
                            mensagens)
 from .compactacao import de_gzip_b64, para_gzip_b64
-from .config import Ambiente
+from .config import VERSAO_LEIAUTE, Ambiente
 
 
 @dataclass
@@ -20,9 +20,11 @@ class RespostaEmissao:
 
 
 class ClienteSefin:
-    def __init__(self, sessao: requests.Session, ambiente: Ambiente):
+    """Um cliente por leiaute: cada versão da DPS tem o seu endereço."""
+
+    def __init__(self, sessao: requests.Session, ambiente: Ambiente, versao: str = VERSAO_LEIAUTE):
         self.s = sessao
-        self.base = ambiente.sefin.rstrip("/")
+        self.base = ambiente.url_sefin(versao).rstrip("/")
 
     def _url(self, caminho: str) -> str:
         return f"{self.base}/{caminho.lstrip('/')}"

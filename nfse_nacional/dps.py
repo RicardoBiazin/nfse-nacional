@@ -1,6 +1,7 @@
-"""Montagem do XML da DPS (Declaração de Prestação de Serviço), leiaute 1.01.
+"""Montagem do XML da DPS (Declaração de Prestação de Serviço), leiautes 1.01 e 1.02.
 
-A ordem dos elementos segue o XSD (tiposComplexos_v1.01.xsd); validar com
+DPS.versao escolhe o leiaute; versao_necessaria() diz qual os documentos exigem. A ordem dos
+elementos segue o XSD de cada versão (tiposComplexos_v1.0X.xsd); validar com
 validacao.validar_dps() antes de assinar evita rejeição por schema.
 """
 from __future__ import annotations
@@ -13,7 +14,8 @@ from decimal import ROUND_HALF_UP, Decimal
 from lxml import etree
 
 from . import VERSAO
-from .config import NS_NFSE, VERSAO_LEIAUTE
+from .config import NS_NFSE, VERSAO_CNPJ_ALFA, VERSAO_LEIAUTE
+from .documento import eh_cnpj, eh_cpf, normalizar_doc, tem_letras
 
 FUSO_BRASILIA = dt.timezone(dt.timedelta(hours=-3))
 
@@ -36,7 +38,7 @@ def dec2(valor) -> str:
 
 
 def montar_id_dps(c_mun: str, documento: str, serie: str | int, n_dps: str | int) -> str:
-    doc = so_digitos(documento)
+    doc = normalizar_doc(documento)
     tp_insc = "2" if len(doc) == 14 else "1"
     return ("DPS" + so_digitos(c_mun).zfill(7) + tp_insc + doc.zfill(14)
             + str(int(serie)).zfill(5) + str(int(n_dps)).zfill(15))
@@ -45,6 +47,15 @@ def montar_id_dps(c_mun: str, documento: str, serie: str | int, n_dps: str | int
 def agora_brasilia(margem_s: int = 60) -> dt.datetime:
     """dhEmi não pode ser posterior ao processamento (E0008): recua uma margem."""
     return (dt.datetime.now(FUSO_BRASILIA) - dt.timedelta(seconds=margem_s)).replace(microsecond=0)
+
+
+def versao_necessaria(*documentos: str | None) -> str:
+    """Leiaute que os documentos da nota exigem: 1.02 se algum CNPJ tem letras."""
+    return VERSAO_CNPJ_ALFA if any(tem_letras(normalizar_doc(d)) for d in documentos) else VERSAO_LEIAUTE
+
+
+# CST em que ind_gIBSCBS = 0 (NT 009): no 1.02 a DPS vai sem cIndOp e sem gIBSCBS (E0859, E0961).
+CST_SEM_TRIBUTACAO = frozenset({"400", "410", "820"})
 
 
 # --------------------------------------------------------------------- modelos
@@ -145,6 +156,11 @@ class IBSCBS:
     ind_dest: str = "0"              # 0 = destinatário é o próprio tomador
     fin_nfse: str = "0"
 
+    @property
+    def tributa(self) -> bool:
+        """Falso para o CST sem tributação de IBS/CBS (ver CST_SEM_TRIBUTACAO)."""
+        return so_digitos(self.cst).zfill(3) not in CST_SEM_TRIBUTACAO
+
 
 @dataclass
 class DPS:
@@ -188,10 +204,10 @@ def _opcional(pai, nome: str, valor):
 
 
 def _doc_pessoa(pai, doc: str, nif: str = "", c_nao_nif: str = ""):
-    d = so_digitos(doc)
-    if len(d) == 14:
+    d = normalizar_doc(doc)
+    if eh_cnpj(d):
         _sub(pai, "CNPJ", d)
-    elif len(d) == 11:
+    elif eh_cpf(d):
         _sub(pai, "CPF", d)
     elif nif:
         _sub(pai, "NIF", texto(nif))
@@ -244,7 +260,7 @@ def _prestador(pai, p: Prestador, tp_emit: str):
     _sub(reg, "regEspTrib", p.reg_esp_trib or "0")
 
 
-def _servico(pai, s: Servico, c_loc_emi: str):
+def _servico(pai, s: Servico, c_loc_emi: str, v102: bool):
     el = _sub(pai, "serv")
     loc = _sub(el, "locPrest")
     if s.c_pais_prestacao:
@@ -254,9 +270,12 @@ def _servico(pai, s: Servico, c_loc_emi: str):
     cs = _sub(el, "cServ")
     _sub(cs, "cTribNac", so_digitos(s.c_trib_nac).zfill(6))
     _opcional(cs, "cTribMun", so_digitos(s.c_trib_mun))
-    _sub(cs, "xDescServ", s.descricao.strip())
+    if not v102:
+        _sub(cs, "xDescServ", s.descricao.strip())
     _opcional(cs, "cNBS", so_digitos(s.c_nbs))
     _opcional(cs, "cIntContrib", texto(s.c_int_contrib))
+    if v102:                                    # no 1.02 a descrição passou para o fim do grupo
+        _sub(cs, "xDescServ", s.descricao.strip())
     if s.x_ped or s.info_complementar:
         ic = _sub(el, "infoCompl")
         _opcional(ic, "xPed", texto(s.x_ped))
@@ -315,6 +334,18 @@ def _valores(pai, v: Valores, op_simp_nac: str):
     _tot_trib(trib, v, op_simp_nac)
 
 
+def _ibscbs_102(pai, g: IBSCBS):
+    """No 1.02 finNFSe e indDest subiram para infDPS, e CST/cClassTrib saíram de gIBSCBS, que
+    ficou só com campos opcionais que o app não usa: vai omitido."""
+    el = _sub(pai, "IBSCBS")
+    _opcional(el, "indFinal", g.ind_final)
+    if g.tributa:
+        _sub(el, "cIndOp", so_digitos(g.c_ind_op).zfill(6))
+    trib = _sub(_sub(el, "valores"), "trib")
+    _sub(trib, "CST", so_digitos(g.cst).zfill(3))
+    _sub(trib, "cClassTrib", so_digitos(g.c_class_trib).zfill(6))
+
+
 def _ibscbs(pai, g: IBSCBS):
     el = _sub(pai, "IBSCBS")
     _sub(el, "finNFSe", g.fin_nfse)
@@ -334,6 +365,7 @@ def gerar_xml(dps: DPS) -> etree._Element:
     if not dps.dh_emi and dps.d_compet and dh.date() < dps.d_compet <= agora_brasilia(0).date():
         dh = agora_brasilia(0)      # logo após a meia-noite a margem cairia na véspera (E0015)
     compet = dps.d_compet or dh.date()
+    v102 = dps.versao >= VERSAO_CNPJ_ALFA
     raiz = etree.Element(f"{{{NS_NFSE}}}DPS", nsmap={None: NS_NFSE})
     raiz.set("versao", dps.versao)
     inf = _sub(raiz, "infDPS")
@@ -345,6 +377,8 @@ def gerar_xml(dps: DPS) -> etree._Element:
     _sub(inf, "nDPS", str(int(dps.n_dps)))
     _sub(inf, "dCompet", compet.isoformat())
     _sub(inf, "tpEmit", dps.tp_emit)
+    if v102:
+        _sub(inf, "finNFSe", dps.ibscbs.fin_nfse if dps.ibscbs else "0")
     _sub(inf, "cLocEmi", so_digitos(dps.c_loc_emi))
     if dps.ch_substituida:
         s = _sub(inf, "subst")
@@ -354,12 +388,14 @@ def gerar_xml(dps: DPS) -> etree._Element:
     _prestador(inf, dps.prestador, dps.tp_emit)
     if dps.tomador:
         _pessoa(inf, "toma", dps.tomador)
+    if v102:
+        _sub(inf, "indDest", dps.ibscbs.ind_dest if dps.ibscbs else "0")
     if dps.intermediario:
         _pessoa(inf, "interm", dps.intermediario)
-    _servico(inf, dps.servico, dps.c_loc_emi)
+    _servico(inf, dps.servico, dps.c_loc_emi, v102)
     _valores(inf, dps.valores, dps.prestador.op_simp_nac)
     if dps.ibscbs:
-        _ibscbs(inf, dps.ibscbs)
+        (_ibscbs_102 if v102 else _ibscbs)(inf, dps.ibscbs)
     return raiz
 
 

@@ -62,3 +62,18 @@ def test_cli_validacao_retorna_codigo_2(tmp_path, pfx_bytes, capsys):
     # sem município nem cTribNac cadastrados
     assert cli.main(["--banco", db, "simular", CNPJ, str(nota)]) == 2
     assert "município" in capsys.readouterr().err
+
+
+def test_erro_comum_sai_em_uma_linha(tmp_path, monkeypatch, capsys):
+    """Sem isso o .exe (sem console) abre "Unhandled exception in script" e fica parado."""
+    monkeypatch.setenv("NFSE_NACIONAL_DADOS", str(tmp_path / "dados"))
+    db = str(tmp_path / "cli.db")
+    assert cli.main(["--banco", db, "empresa-teste"]) == 0
+    nota = tmp_path / "nota.json"
+    nota.write_text(json.dumps({
+        "descricao": "Consultoria", "v_serv": "10.00", "d_compet": "2026-09-01",
+        "tomador": {"documento": "12345678909", "nome": "Fulano"}}), encoding="utf-8")
+    assert cli.main(["--banco", db, "emitir", "99888777000100", str(nota)]) == 1
+    assert capsys.readouterr().err.startswith("Erro: Empresa de teste (fictícia)")
+    assert cli.main(["--banco", db, "simular", "99888777000100", str(tmp_path / "falta.json")]) == 1
+    assert "falta.json" in capsys.readouterr().err

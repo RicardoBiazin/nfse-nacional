@@ -23,6 +23,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 
 from .config import NS_NFSE, pasta_base
+from .documento import formatar_doc
 from .tabelas import UF_POR_CODIGO, nome_municipio
 
 N = {"n": NS_NFSE}
@@ -93,14 +94,6 @@ def _fontes() -> tuple[str, str, str]:
 
 
 # --------------------------------------------------------------------- formatação
-
-def _cnpj_cpf(v: str) -> str:
-    if len(v) == 14 and v.isdigit():
-        return f"{v[:2]}.{v[2:5]}.{v[5:8]}/{v[8:12]}-{v[12:]}"
-    if len(v) == 11 and v.isdigit():
-        return f"{v[:3]}.{v[3:6]}.{v[6:9]}-{v[9:]}"
-    return v
-
 
 def _cep(v: str) -> str:
     return f"{v[:2]}.{v[2:5]}-{v[5:]}" if len(v) == 8 and v.isdigit() else v
@@ -232,8 +225,9 @@ class _Xml:
             return ""
         return (el.findtext(caminho, namespaces=N) or "").strip()
 
-    def d(self, caminho: str) -> str:
-        return self.t(caminho, self.dps)
+    def d(self, *caminhos: str) -> str:
+        """Campo da DPS. Vários caminhos: o do leiaute 1.02 e o do 1.01, na ordem de procura."""
+        return next((v for v in (self.t(c, self.dps) for c in caminhos) if v), "")
 
     def no(self, caminho: str, base=None):
         el = self.inf if base is None else base
@@ -243,7 +237,7 @@ class _Xml:
 def _doc(x: _Xml, el) -> str:
     if el is None:
         return ""
-    return _cnpj_cpf(x.t("n:CNPJ", el) or x.t("n:CPF", el)) or x.t("n:NIF", el)
+    return formatar_doc(x.t("n:CNPJ", el) or x.t("n:CPF", el)) or x.t("n:NIF", el)
 
 
 def _endereco(x: _Xml, end) -> tuple[str, str, str]:
@@ -334,7 +328,7 @@ def _identificacao(f: _Folha, x: _Xml, chave: str):
          ("DATA E HORA DA EMISSÃO DA DPS", _data_hora(x.d("n:dhEmi")))],
         [("EMITENTE DA NFS-e", TP_EMIT.get(x.d("n:tpEmit"), "")),
          ("SITUAÇÃO DA NFS-e", _corta(C_STAT.get(x.t("n:cStat"), x.t("n:cStat")), 40)),
-         ("FINALIDADE", FIN_NFSE.get(x.d("n:IBSCBS/n:finNFSe"), "-"))],
+         ("FINALIDADE", FIN_NFSE.get(x.d("n:finNFSe", "n:IBSCBS/n:finNFSe"), "-"))],
     ]
     y = y0 + 0.79
     for i, linha in enumerate(linhas):
@@ -428,10 +422,12 @@ def _tomador(f: _Folha, x: _Xml):
 
 
 def _destinatario(f: _Folha, x: _Xml):
-    dest = x.no("n:IBSCBS/n:dest", x.dps)
+    dest = x.no("n:dest", x.dps)
+    if dest is None:
+        dest = x.no("n:IBSCBS/n:dest", x.dps)               # até o leiaute 1.01
     if dest is not None:
         _pessoa(f, x, "Destinatário da Operação", dest, com_im=False)
-    elif x.d("n:IBSCBS/n:indDest") == "0":
+    elif x.d("n:indDest", "n:IBSCBS/n:indDest") == "0":
         f.faixa("O DESTINATÁRIO É O PRÓPRIO TOMADOR/ADQUIRENTE DA OPERAÇÃO")
     else:
         f.faixa("DESTINATÁRIO DA OPERAÇÃO NÃO IDENTIFICADO NA NFS-e")
@@ -504,7 +500,8 @@ def _issqn(f: _Folha, x: _Xml):
         f.nova_linha()
     tp_bm = x.t("n:valores/n:tpBM")
     v_bm = x.t("n:valores/n:vCalcBM")
-    v_dr = x.t("n:valores/n:vCalcDR") or x.d("n:valores/n:vDedRed/n:vDR")
+    v_dr = (x.t("n:valores/n:vCalcAjusteBCISSQN") or x.t("n:valores/n:vCalcDR")
+            or x.d("n:valores/n:vAjusteBC/n:vAjusteBCISSQN", "n:valores/n:vDedRed/n:vDR"))
     v_desc = x.d("n:valores/n:vDescCondIncond/n:vDescIncond")
     if tp_bm or v_bm or v_dr or v_desc:
         f.campo(0, "Benefício Municipal", TP_BM.get(tp_bm, tp_bm))
@@ -541,8 +538,9 @@ def _ibscbs(f: _Folha, x: _Xml):
     g = x.no("n:IBSCBS")
     gd = x.no("n:IBSCBS", x.dps)
     v = lambda c: x.t(c, g)          # noqa: E731
-    cst = x.t("n:valores/n:trib/n:gIBSCBS/n:CST", gd)
-    ccl = x.t("n:valores/n:trib/n:gIBSCBS/n:cClassTrib", gd)
+    # No 1.02 CST e cClassTrib saíram de dentro de gIBSCBS.
+    cst = x.t("n:valores/n:trib/n:CST", gd) or x.t("n:valores/n:trib/n:gIBSCBS/n:CST", gd)
+    ccl = x.t("n:valores/n:trib/n:cClassTrib", gd) or x.t("n:valores/n:trib/n:gIBSCBS/n:cClassTrib", gd)
     loc = v("n:cLocalidadeIncid")
     ind = " / ".join([x.t("n:cIndOp", gd) or "-", loc or "-", v("n:xLocalidadeIncid") or "-",
                       UF_POR_CODIGO.get(loc[:2], "-") if loc else "-"])
@@ -552,7 +550,9 @@ def _ibscbs(f: _Folha, x: _Xml):
             ind, span=2)
     f.nova_linha()
     soma = Decimal(0)
+    # vCalcReeRepRes (1.01) virou vCalcAjusteBCIBSCBS ou, na locação de imóveis, vCalcAjusteBCLocImoveis.
     for c in (x.d("n:valores/n:vDescCondIncond/n:vDescIncond"), v("n:valores/n:vCalcReeRepRes"),
+              v("n:valores/n:vCalcAjusteBCIBSCBS"), v("n:valores/n:vCalcAjusteBCLocImoveis"),
               x.t("n:valores/n:vISSQN"), x.d("n:valores/n:trib/n:tribFed/n:piscofins/n:vPis"),
               x.d("n:valores/n:trib/n:tribFed/n:piscofins/n:vCofins")):
         if c:
@@ -620,7 +620,9 @@ def _complementares(f: _Folha, x: _Xml, canhoto: bool):
             ("NFS-e Subst.:", x.d("n:subst/n:chSubstda")),
             ("Doc. Ref.:", x.t("n:docRef", ic)),
             ("Cod. Obra:", x.d("n:serv/n:obra/n:cObra")),
-            ("Insc. Imob.:", x.d("n:serv/n:obra/n:inscImobFisc") or x.d("n:IBSCBS/n:imovel/n:inscImobFisc")),
+            ("Insc. Imob.:", x.d("n:serv/n:obra/n:inscImobFisc", "n:IBSCBS/n:imovel/n:inscImobFisc")
+             or ", ".join(e.text or "" for e in (x.dps.findall(             # 1.02: até 99 unidades
+                 "n:IBSCBS/n:imovel/n:gUnidImob/n:inscImobFisc", N) if x.dps is not None else []))),
             ("Cod. Evt.:", x.d("n:serv/n:atvEvento/n:idAtvEvt")),
             ("Doc. Tec.:", x.t("n:idDocTec", ic)),
             ("Núm. Ped.:", x.t("n:xPed", ic)),

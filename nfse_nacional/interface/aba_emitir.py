@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QCompleter, QDateEdit,
                                QVBoxLayout, QWidget)
 
 from ..banco import Banco, Tomador
+from ..documento import cnpj_valido, eh_cnpj, exigir_doc, formatar_doc, normalizar_doc
 from ..dps import so_digitos
 from ..servico import DadosNota, Emissor, dados_de_xml, perdas_ao_duplicar
 from ..valores import ler_percentual, ler_valor
@@ -20,14 +21,6 @@ from .comum import CampoCodigo, em_segundo_plano, moeda, mostrar_erro
 RETENCAO = [("1", "Não retido"), ("2", "Retido pelo tomador")]
 TRIB_ISSQN = [("1", "Operação tributável"), ("2", "Imunidade"), ("3", "Exportação de serviço"),
               ("4", "Não incidência")]
-
-
-def _doc_fmt(d: str) -> str:
-    if len(d) == 14:
-        return f"{d[:2]}.{d[2:5]}.{d[5:8]}/{d[8:12]}-{d[12:]}"
-    if len(d) == 11:
-        return f"{d[:3]}.{d[3:6]}.{d[6:9]}-{d[9:]}"
-    return d
 
 
 def _combo(opcoes):
@@ -174,7 +167,7 @@ class AbaEmitir(QWidget):
         self.busca_tom.clear()
         e = self.obter_empresa() if self.obter_empresa else self._empresa_atual
         for t in (self.banco.tomadores(empresa_id=e.id) if e else []):
-            self.busca_tom.addItem(f"{t.nome} — {_doc_fmt(t.documento)}", t.documento)
+            self.busca_tom.addItem(f"{t.nome} — {formatar_doc(t.documento)}", t.documento)
         self.busca_tom.setCurrentIndex(-1)
         self.busca_tom.setEditText(texto)
         self.busca_tom.blockSignals(False)
@@ -194,7 +187,7 @@ class AbaEmitir(QWidget):
             self._carregar_tomador()
 
     def _repetir_ultima(self):
-        doc = so_digitos(self.t_doc.text())
+        doc = normalizar_doc(self.t_doc.text())
         em = self.obter_emissor()
         if not em:
             return
@@ -243,7 +236,7 @@ class AbaEmitir(QWidget):
                 + "\n• ".join(fora) + "\n\nSe algum deles for necessário, emita pelo portal nacional.")
 
     def _carregar_tomador(self):
-        t = self.banco.tomador(so_digitos(self.t_doc.text()))
+        t = self.banco.tomador(normalizar_doc(self.t_doc.text()))
         if not t:
             self._consultar_cnpj(forcar=False)
             return
@@ -257,12 +250,12 @@ class AbaEmitir(QWidget):
     def _consultar_cnpj(self, forcar: bool):
         """Preenche o tomador com o cadastro público do CNPJ (Receita Federal).
         Automático só para CNPJ novo com nome vazio; o botão sempre consulta."""
-        from ..consultas import cnpj_valido, consultar_cnpj
-        doc = so_digitos(self.t_doc.text())
-        if len(doc) != 14:
+        from ..consultas import consultar_cnpj
+        doc = normalizar_doc(self.t_doc.text())
+        if not eh_cnpj(doc):
             if forcar:
                 QMessageBox.information(self, "Consultar CNPJ",
-                                        "Digite um CNPJ (14 dígitos). CPF não tem consulta pública.")
+                                        "Digite um CNPJ (14 posições). CPF não tem consulta pública.")
             return
         if not forcar and (self.t_nome.text().strip() or not cnpj_valido(doc)):
             return
@@ -270,7 +263,7 @@ class AbaEmitir(QWidget):
 
         def pronto(c):
             self.bt_cnpj.setEnabled(True); self.bt_cnpj.setText("Consultar CNPJ")
-            if so_digitos(self.t_doc.text()) != doc:
+            if normalizar_doc(self.t_doc.text()) != doc:
                 return                          # usuário trocou o documento no meio
             end = c.endereco
             for w, v in ((self.t_nome, c.nome), (self.t_email, c.email), (self.t_fone, c.fone),
@@ -367,10 +360,8 @@ class AbaEmitir(QWidget):
     # ------------------------------------------------------------ dados
     def _dados(self) -> DadosNota:
         tomador = None
-        doc = so_digitos(self.t_doc.text())
+        doc = exigir_doc(self.t_doc.text(), "do tomador")
         if doc:
-            if len(doc) not in (11, 14):
-                raise ValueError("CPF/CNPJ do tomador inválido.")
             if not self.t_nome.text().strip():
                 raise ValueError("Informe o nome do tomador.")
             end = [self.t_cmun, self.t_cep, self.t_lgr, self.t_bairro]
@@ -412,7 +403,8 @@ class AbaEmitir(QWidget):
         try:
             d = self._dados()
             n = self.banco.proximo_numero(em.empresa.id, em.empresa.ambiente, em.empresa.serie)
-            xml = em.preparar(em.montar_dps(d, n))
+            dps = em.montar_dps(d, n)
+            xml = em.preparar(dps)
         except Exception as erro:      # noqa: BLE001
             mostrar_erro(self, erro, "Validação")
             return
@@ -420,7 +412,7 @@ class AbaEmitir(QWidget):
         if arq:
             with open(arq, "wb") as f:
                 f.write(xml)
-        QMessageBox.information(self, "Validação", "DPS válida no schema oficial e assinada.\n"
+        QMessageBox.information(self, "Validação", f"DPS válida no schema oficial (leiaute {dps.versao}) e assinada.\n"
                                 "Nada foi enviado.")
 
     def _emitir(self):

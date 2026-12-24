@@ -7,7 +7,7 @@ from pathlib import Path
 
 from lxml import etree
 
-from .config import VERSAO_LEIAUTE, pasta_schemas
+from .config import VERSOES_LEIAUTE, pasta_schemas
 
 XS = "http://www.w3.org/2001/XMLSchema"
 
@@ -65,20 +65,25 @@ def _schema(nome: str) -> etree.XMLSchema:
     return etree.XMLSchema(etree.ElementTree(raiz))
 
 
-def _validar(raiz: etree._Element, arquivo: str) -> None:
-    schema = _schema(arquivo)
+def _validar(raiz: etree._Element, documento: str) -> None:
+    """O próprio XML diz a versão do leiaute; cada uma tem o seu XSD."""
+    versao = raiz.get("versao", "")
+    if versao not in VERSOES_LEIAUTE:
+        raise ErroSchema([f"leiaute {versao or '(sem versão)'} não suportado "
+                          f"(o programa tem os schemas {', '.join(VERSOES_LEIAUTE)})"])
+    schema = _schema(f"{documento}_v{versao}.xsd")
     if not schema.validate(raiz):
         erros = [f"linha {e.line}: {e.message}" for e in schema.error_log]
         raise ErroSchema(erros)
 
 
 def validar_dps(raiz: etree._Element) -> None:
-    _validar(raiz, f"DPS_v{VERSAO_LEIAUTE}.xsd")
+    _validar(raiz, "DPS")
 
 
 def validar_ped_reg_evento(raiz: etree._Element) -> None:
-    _validar(raiz, f"pedRegEvento_v{VERSAO_LEIAUTE}.xsd")
+    _validar(raiz, "pedRegEvento")
 
 
 def validar_nfse(raiz: etree._Element) -> None:
-    _validar(raiz, f"NFSe_v{VERSAO_LEIAUTE}.xsd")
+    _validar(raiz, "NFSe")

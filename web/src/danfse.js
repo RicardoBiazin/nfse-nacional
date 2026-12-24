@@ -44,8 +44,9 @@ const TP_BM = { 1: "Isenção", 2: "Redução da BC em percentual", 3: "Reduçã
 const RET_PIS = { 0: "PIS/COFINS/CSLL Não Retidos", 1: "PIS/COFINS Retidos", 2: "PIS/COFINS Não Retidos", 3: "PIS/COFINS/CSLL Retidos", 4: "PIS/COFINS Retidos, CSLL Não Retido", 5: "PIS Retido, COFINS/CSLL Não Retido", 6: "COFINS Retido, PIS/CSLL Não Retido", 7: "PIS Não Retido, COFINS/CSLL Retidos", 8: "PIS/COFINS Não Retidos, CSLL Retido", 9: "COFINS Não Retido, PIS/CSLL Retidos" };
 
 // ------------------------------------------------------------------ formatação
+/** O CNPJ novo pode ter letras (leiaute 1.02 da NFS-e). */
 export function cnpjCpf(v) {
-  if (/^\d{14}$/.test(v)) return `${v.slice(0, 2)}.${v.slice(2, 5)}.${v.slice(5, 8)}/${v.slice(8, 12)}-${v.slice(12)}`;
+  if (/^[0-9A-Z]{12}\d{2}$/.test(v)) return `${v.slice(0, 2)}.${v.slice(2, 5)}.${v.slice(5, 8)}/${v.slice(8, 12)}-${v.slice(12)}`;
   if (/^\d{11}$/.test(v)) return `${v.slice(0, 3)}.${v.slice(3, 6)}.${v.slice(6, 9)}-${v.slice(9)}`;
   return v;
 }
@@ -215,7 +216,7 @@ function identificacao(f, inf, dps, chave) {
       ["DATA E HORA DA EMISSÃO DA DPS", dataHora(t(dps, "dhEmi"))]],
     [["EMITENTE DA NFS-e", TP_EMIT[t(dps, "tpEmit")] || ""],
       ["SITUAÇÃO DA NFS-e", corta(C_STAT[t(inf, "cStat")] || t(inf, "cStat"), 40)],
-      ["FINALIDADE", FIN_NFSE[t(dps, "IBSCBS/finNFSe")] || "-"]],
+      ["FINALIDADE", FIN_NFSE[t(dps, "finNFSe") || t(dps, "IBSCBS/finNFSe")] || "-"]],
   ];
   let y = y0 + 0.79;
   linhas.forEach((linha, i) => {
@@ -316,7 +317,8 @@ function issqn(f, inf, dps) {
     f.novaLinha();
   }
   const tpBm = t(inf, "valores/tpBM"), vBm = t(inf, "valores/vCalcBM");
-  const vDr = t(inf, "valores/vCalcDR") || t(dps, "valores/vDedRed/vDR");
+  const vDr = t(inf, "valores/vCalcAjusteBCISSQN") || t(inf, "valores/vCalcDR")
+    || t(dps, "valores/vAjusteBC/vAjusteBCISSQN") || t(dps, "valores/vDedRed/vDR");
   const vDesc = t(dps, "valores/vDescCondIncond/vDescIncond");
   if (tpBm || vBm || vDr || vDesc) {
     f.campo(0, "Benefício Municipal", TP_BM[tpBm] || tpBm);
@@ -356,11 +358,15 @@ function ibscbs(f, inf, dps) {
   const loc = v("cLocalidadeIncid");
   const ind = [t(gd, "cIndOp") || "-", loc || "-", v("xLocalidadeIncid") || "-", loc ? uf(loc) || "-" : "-"].join(" / ");
   f.tituloBloco("Tributação IBS / CBS");
-  f.campo(1, "CST / cClassTrib", `${t(gd, "valores/trib/gIBSCBS/CST") || "-"} / ${t(gd, "valores/trib/gIBSCBS/cClassTrib") || "-"}`);
+  // No leiaute 1.02 CST e cClassTrib saíram de dentro de gIBSCBS.
+  const sit = (c) => t(gd, `valores/trib/${c}`) || t(gd, `valores/trib/gIBSCBS/${c}`) || "-";
+  f.campo(1, "CST / cClassTrib", `${sit("CST")} / ${sit("cClassTrib")}`);
   f.campo(2, "Indicador de Operação / Código IBGE Incidência / Município Incidência / Sigla UF", ind, { span: 2 });
   f.novaLinha();
   let soma = 0;
-  for (const c of [t(dps, "valores/vDescCondIncond/vDescIncond"), v("valores/vCalcReeRepRes"), t(inf, "valores/vISSQN"),
+  // vCalcReeRepRes (1.01) virou vCalcAjusteBCIBSCBS ou, na locação de imóveis, vCalcAjusteBCLocImoveis.
+  for (const c of [t(dps, "valores/vDescCondIncond/vDescIncond"), v("valores/vCalcReeRepRes"),
+    v("valores/vCalcAjusteBCIBSCBS"), v("valores/vCalcAjusteBCLocImoveis"), t(inf, "valores/vISSQN"),
     t(dps, "valores/trib/tribFed/piscofins/vPis"), t(dps, "valores/trib/tribFed/piscofins/vCofins")]) {
     if (c) soma += Number(c);
   }
@@ -414,7 +420,8 @@ function complementares(f, inf, dps, canhoto) {
   const partes = [
     ["Inf. Cont.:", t(ic, "xInfComp")], ["NFS-e Subst.:", t(dps, "subst/chSubstda")], ["Doc. Ref.:", t(ic, "docRef")],
     ["Cod. Obra:", t(dps, "serv/obra/cObra")],
-    ["Insc. Imob.:", t(dps, "serv/obra/inscImobFisc") || t(dps, "IBSCBS/imovel/inscImobFisc")],
+    ["Insc. Imob.:", t(dps, "serv/obra/inscImobFisc") || t(dps, "IBSCBS/imovel/inscImobFisc")
+      || todos(no(dps, "IBSCBS/imovel"), "gUnidImob").map((u) => t(u, "inscImobFisc")).filter(Boolean).join(", ")],
     ["Cod. Evt.:", t(dps, "serv/atvEvento/idAtvEvt")], ["Doc. Tec.:", t(ic, "idDocTec")], ["Núm. Ped.:", t(ic, "xPed")],
     ["Item Ped.:", todos(no(ic, "gItemPed"), "xItemPed").map((e) => e.textContent).join(", ")],
     ["Inf. A. T. Mun.:", t(inf, "xOutInf")],
@@ -480,9 +487,9 @@ export function gerarDanfse(xmlDoc, { logo = null, municipios = {}, marca = "", 
   const toma = no(dps, "toma");
   if (toma) pessoa(f, "Tomador / Adquirente", toma, nomeMunicipio);
   else f.faixa("TOMADOR/ADQUIRENTE DA OPERAÇÃO NÃO IDENTIFICADO NA NFS-e");
-  const dest = no(dps, "IBSCBS/dest");
+  const dest = no(dps, "dest") || no(dps, "IBSCBS/dest");      // dentro de IBSCBS até o leiaute 1.01
   if (dest) pessoa(f, "Destinatário da Operação", dest, nomeMunicipio, { comIm: false });
-  else if (t(dps, "IBSCBS/indDest") === "0") f.faixa("O DESTINATÁRIO É O PRÓPRIO TOMADOR/ADQUIRENTE DA OPERAÇÃO");
+  else if ((t(dps, "indDest") || t(dps, "IBSCBS/indDest")) === "0") f.faixa("O DESTINATÁRIO É O PRÓPRIO TOMADOR/ADQUIRENTE DA OPERAÇÃO");
   else f.faixa("DESTINATÁRIO DA OPERAÇÃO NÃO IDENTIFICADO NA NFS-e");
   const interm = no(dps, "interm");
   if (interm) pessoa(f, "Intermediário da Operação", interm, nomeMunicipio);

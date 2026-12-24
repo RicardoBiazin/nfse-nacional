@@ -175,6 +175,35 @@ Não testado ainda contra o servidor real: precisa de um certificado A1 ICP-Bras
 - Executáveis publicados em GitHub Releases.
 
 
+## 0.10.0 — 23/12/2026
+
+**Leiaute 1.02 (NT 009) e CNPJ com letras**, no desktop, na linha de comando e na versão de rede.
+
+- **CNPJ alfanumérico** aceito no certificado, no cadastro da empresa, no tomador, na consulta à
+  Receita, na importação (XML e PDF), na sincronização e no DANFSe. Pode ser digitado com ou sem
+  pontuação, em maiúsculas ou minúsculas; dígito verificador errado é recusado na hora.
+- **O leiaute é escolhido sozinho:** 1.01 enquanto os CNPJ da nota são numéricos e 1.02 quando o da
+  empresa ou o do tomador tem letras. Quem quiser pode fixar "Sempre 1.02" no cadastro da empresa
+  (campo "Leiaute da DPS"). O XML do 1.01 não mudou.
+- **Cada leiaute no seu endereço da Sefin:** emissão, reconsulta e cancelamento seguem o leiaute em
+  que a nota foi emitida, mesmo que o cadastro mude depois.
+- **Regras novas conferidas antes do envio no 1.02:** IBS/CBS obrigatório desde a competência 10/2026
+  (Simples: 2027), NBS obrigatória com IBS/CBS, classificação tributária do mesmo CST, indicador da
+  operação e código municipal do MEI.
+- **DANFSe** lê os dois leiautes, inclusive o destinatário diferente do tomador e os ajustes de base
+  de cálculo. Duplicar uma nota avisa também quando esses dados ficam de fora.
+- Schemas oficiais do 1.02 incluídos; os do 1.01 continuam.
+- Linha de comando: erro comum (empresa de teste, valor recusado, arquivo que não existe) sai em uma
+  linha, com código 1. No `.exe` abria a janela "Unhandled exception in script".
+
+Conferido com os schemas oficiais e uma Sefin simulada; ainda falta uma emissão no sistema real. A
+sincronização continua no endereço do ADN do 1.01: falta conferir se as notas recebidas no 1.02 chegam
+por ele. Se alguma não aparecer, importe o XML ou o PDF do DANFSe.
+
+## Web 0.1.9 — 23/12/2026
+
+- DANFSe de notas do leiaute 1.02 e de CNPJ com letras.
+
 ## Web 0.1.8 — 23/12/2026
 
 - Dependências atualizadas para corrigir alertas de segurança (`npm audit` sem pendências):

@@ -31,6 +31,8 @@ from .. import VERSAO, cofre, consultas, demo, email_nfse, exportar, regras, tab
 from ..banco import Banco, ConfigEmail, Empresa, Tomador
 from ..certificado import Certificado, SenhaCertificadoIncorreta
 from ..cliente_http import ErroApi, sessao_mtls
+from ..config import VERSAO_CNPJ_ALFA
+from ..documento import exigir_doc, formatar_doc, normalizar_doc
 from ..dps import so_digitos
 from ..eventos import MOTIVOS_CANCELAMENTO
 from ..servico import (PERCENTUAIS, DadosNota, Emissor, ErroValidacao, Resultado, danfse_local,
@@ -111,15 +113,6 @@ def data_br(v: str | None) -> str:
     return "/".join(reversed(v[:10].split("-"))) if v else ""
 
 
-def fmt_doc(d: str | None) -> str:
-    d = d or ""
-    if len(d) == 14:
-        return f"{d[:2]}.{d[2:5]}.{d[5:8]}/{d[8:12]}-{d[12:]}"
-    if len(d) == 11:
-        return f"{d[:3]}.{d[3:6]}.{d[6:9]}-{d[9:]}"
-    return d
-
-
 # ====================================================================== aplicação
 
 def criar_app(banco: Banco | None = None, sessao_http: Callable[[Certificado], requests.Session] | None = None,
@@ -139,7 +132,7 @@ def criar_app(banco: Banco | None = None, sessao_http: Callable[[Certificado], r
                        https_only=https)
     app.mount("/static", StaticFiles(directory=str(AQUI / "static")), name="static")
     tpl = Jinja2Templates(directory=str(AQUI / "templates"))
-    tpl.env.globals.update(VERSAO=VERSAO, moeda=moeda, data_br=data_br, fmt_doc=fmt_doc,
+    tpl.env.globals.update(VERSAO=VERSAO, moeda=moeda, data_br=data_br, fmt_doc=formatar_doc,
                            nome_municipio=tabelas.nome_municipio, PAPEIS=auth.NOMES_PAPEIS,
                            MOTIVOS=MOTIVOS_CANCELAMENTO)
 
@@ -548,11 +541,9 @@ def criar_app(banco: Banco | None = None, sessao_http: Callable[[Certificado], r
         return f
 
     def _dados_do_form(f: dict) -> DadosNota:
-        doc = so_digitos(f.get("t_doc"))
+        doc = exigir_doc(f.get("t_doc"), "do tomador")
         tomador = None
         if doc:
-            if len(doc) not in (11, 14):
-                raise ValueError("CPF/CNPJ do tomador inválido.")
             if not f.get("t_nome", "").strip():
                 raise ValueError("Informe o nome do tomador.")
             end = [f.get(k, "").strip() for k in ("t_cmun", "t_cep", "t_lgr", "t_bairro")]
@@ -604,9 +595,9 @@ def criar_app(banco: Banco | None = None, sessao_http: Callable[[Certificado], r
         if duplicar:
             origem = _nota(duplicar, e)
         elif repetir:
-            origem = banco.ultima_nota_do_tomador(e.id, so_digitos(repetir))
+            origem = banco.ultima_nota_do_tomador(e.id, normalizar_doc(repetir))
             if not origem:
-                t = banco.tomador(so_digitos(repetir))
+                t = banco.tomador(normalizar_doc(repetir))
                 if t:
                     f = _form_de_dados(DadosNota(descricao=f["descricao"], v_serv=Decimal(0), tomador=t), e)
                     f["v_serv"] = ""
@@ -719,7 +710,7 @@ def criar_app(banco: Banco | None = None, sessao_http: Callable[[Certificado], r
 
     @app.get("/fragmentos/tomador", response_class=HTMLResponse)
     def frag_tomador(request: Request, busca: str = "", u=Depends(usuario_logado)):
-        doc = so_digitos(busca.split(" — ")[-1]) if " — " in busca else so_digitos(busca)
+        doc = normalizar_doc(busca.split(" — ")[-1])
         t = banco.tomador(doc) if doc else None
         f = {}
         if t:
@@ -824,6 +815,8 @@ def criar_app(banco: Banco | None = None, sessao_http: Callable[[Certificado], r
         for campo in ("c_mun", "c_trib_nac", "c_trib_mun", "c_nbs", "serie"):
             if campo in f:
                 setattr(e, campo, so_digitos(f[campo].split(" - ")[0]))
+        if f.get("leiaute") in ("", VERSAO_CNPJ_ALFA):
+            e.leiaute = f["leiaute"]
         e.serie = e.serie or "1"
         if not 1 <= int(e.serie) <= 49999:
             flash(request, erro="Série do aplicativo próprio vai de 1 a 49999 (70000+ é do portal).")

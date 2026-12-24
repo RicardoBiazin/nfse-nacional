@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
 from .. import cofre, email_nfse
 from ..banco import Banco, ConfigEmail, Empresa
 from ..certificado import Certificado, SenhaCertificadoIncorreta
+from ..documento import cnpj_valido, eh_cnpj, eh_cpf, formatar_doc, normalizar_doc, tem_letras
 from ..dps import so_digitos
 from ..servico import percentual_do_cadastro
 from .comum import CampoCodigo, em_segundo_plano, mostrar_erro
@@ -38,6 +39,7 @@ PROVEDORES = [
     ("Hostinger", "smtp.hostinger.com", 465, "ssl", ""),
 ]
 AMBIENTES = [("producao_restrita", "Produção Restrita (testes)"), ("producao", "PRODUÇÃO (vale imposto)")]
+LEIAUTES = [("", "Automático: 1.01, ou 1.02 se houver CNPJ com letras"), ("1.02", "Sempre 1.02")]
 
 
 def combo(opcoes, atual) -> QComboBox:
@@ -70,6 +72,9 @@ class DialogoEmpresa(QDialog):
         self.serie = QLineEdit(self.e.serie); self.serie.setPlaceholderText("1 a 49999 (70000+ é a série do portal)")
         self.proximo = QSpinBox(); self.proximo.setRange(1, 999_999_999)
         self.ambiente = combo(AMBIENTES, self.e.ambiente)
+        self.leiaute = combo(LEIAUTES, self.e.leiaute)
+        self.leiaute.setToolTip("O 1.02 (NT 009) é o leiaute que aceita CNPJ com letras. No automático, o "
+                                "programa passa para ele sozinho quando a empresa ou o tomador têm um.")
         self._mostrar_proximo()
         # O próximo número é de cada par ambiente + série: trocar um deles mostra o do novo par.
         self.ambiente.currentIndexChanged.connect(self._mostrar_proximo)
@@ -88,6 +93,7 @@ class DialogoEmpresa(QDialog):
         f.addRow("Série da DPS", self.serie)
         f.addRow("Próximo nº da DPS", self.proximo)
         f.addRow("Ambiente", self.ambiente)
+        f.addRow("Leiaute da DPS", self.leiaute)
         abas.addTab(w, "Identificação")
 
         # ---- tributação
@@ -278,7 +284,7 @@ class DialogoEmpresa(QDialog):
     def adicionar_certificado(self, arq: str, senha: str) -> bool:
         try:
             previa = Certificado.de_arquivo(arq, senha)
-            digitado = so_digitos(self.cnpj.text())
+            digitado = normalizar_doc(self.cnpj.text())
             if not self.e.id and self._abrir_existente(digitado or previa.documento[1]):
                 pass                           # empresa já cadastrada: o certificado vai para ela
             elif not self.e.id:
@@ -359,7 +365,7 @@ class DialogoEmpresa(QDialog):
         e = self.e
         for campo, valor in percentuais.items():
             setattr(e, campo, valor)
-        e.cnpj = so_digitos(self.cnpj.text())
+        e.cnpj = normalizar_doc(self.cnpj.text())
         e.razao = self.razao.text().strip()
         e.im = self.im.text().strip()
         e.c_mun = so_digitos(self.c_mun.text())
@@ -367,6 +373,7 @@ class DialogoEmpresa(QDialog):
         e.email = self.email.text().strip()
         e.serie = so_digitos(self.serie.text()) or "1"
         e.ambiente = self.ambiente.currentData()
+        e.leiaute = self.leiaute.currentData()
         e.op_simp_nac = self.op_simp_nac.currentData()
         e.reg_ap_trib_sn = self.reg_ap.currentData() if e.op_simp_nac == "3" else ""
         e.reg_esp_trib = self.reg_esp.currentData()
@@ -480,7 +487,7 @@ class DialogoEmpresa(QDialog):
             w.setText(v or "")
         for c, v in ((self.ambiente, e.ambiente), (self.op_simp_nac, e.op_simp_nac),
                      (self.reg_ap, e.reg_ap_trib_sn), (self.reg_esp, e.reg_esp_trib),
-                     (self.convenio, e.convenio_ativo)):
+                     (self.convenio, e.convenio_ativo), (self.leiaute, e.leiaute)):
             sel(c, v)
         self._par_numeracao = None
         self._mostrar_proximo()
@@ -497,8 +504,12 @@ class DialogoEmpresa(QDialog):
         if problema:
             QMessageBox.warning(self, "Empresa", problema)
             return
-        if len(e.cnpj) not in (11, 14):
+        if not (eh_cnpj(e.cnpj) or eh_cpf(e.cnpj)):
             QMessageBox.warning(self, "Empresa", "Importe o certificado para identificar o CNPJ.")
+            return
+        if tem_letras(e.cnpj) and not cnpj_valido(e.cnpj):
+            QMessageBox.warning(self, "Empresa", f"O CNPJ {formatar_doc(e.cnpj)} não confere com o dígito "
+                                "verificador. Confira letras e números parecidos, como O e 0.")
             return
         if not e.id and self._abrir_existente(e.cnpj):
             return                             # usuário confere o cadastro e salva de novo
