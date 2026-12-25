@@ -157,8 +157,10 @@ mostram a nota do primeiro envio em vez de emitir outra.
 - **`GET /dps/{id}` quer só os 42 caracteres**, sem o "DPS" do atributo `Id`; com ele responde 400
   (E2400 "Identificador mal formado"). O manual não avisa.
 - A chave de acesso do 1.02 pode ter letras no fim mesmo quando o CNPJ é todo numérico.
-- **ADN no 1.02:** a sincronização ainda usa só o endereço do 1.01 (`adn.nfse.gov.br/contribuintes`).
-  O governo publica também `adn.nfse.gov.br/v2`, cuja documentação só abre com certificado.
+- **ADN no 1.02:** `adn.nfse.gov.br/v2` só **recebe** lotes de documentos (`POST /DFe`; `GET /versao`
+  responde que aceita NFS-e e DPS 1.02) e não tem consulta por NSU. A distribuição para o contribuinte
+  continua só em `adn.nfse.gov.br/contribuintes`, que a sincronização já usa. Conferido na
+  documentação dos dois endereços em 24/12/2026; ela só abre com certificado.
 - No 1.02 `finNFSe` e `indDest` subiram para `infDPS` (obrigatórios mesmo sem IBS/CBS), `xDescServ`
   foi para o fim de `cServ`, `CST`/`cClassTrib` saíram de `gIBSCBS`, e `cIndOp` não pode ir com
   CST 400, 410 e 820 (E0859).
@@ -168,8 +170,8 @@ mostram a nota do primeiro envio em vez de emitir outra.
 
 - Leiaute 1.02 emitido, consultado e reconsultado na Produção Restrita em 23/12/2026, com CNPJ numérico
   e optante do Simples. Falta testar no sistema real: CNPJ com letras, grupo IBS/CBS e cancelamento.
-- Conferir se o ADN entrega as notas **recebidas** no 1.02 pelo endereço atual ou só pelo `/v2`. Até lá,
-  se uma nota dessas não aparecer ao sincronizar, importe o XML ou o PDF do DANFSe.
+- Ver chegar a primeira nota **recebida** no 1.02 pela sincronização: o endereço é o certo, mas até
+  24/12/2026 só vieram notas 1.00 e 1.01. Se uma não aparecer, importe o XML ou o PDF do DANFSe.
 - Do 1.02 ainda não há tela para: serviços 99.02 a 99.05 (locação e cessão de bens, condomínios),
   destinatário diferente do tomador, ajustes da base de cálculo e notas de crédito/débito.
 - Substituição de NFS-e pela interface (o modelo `DPS.ch_substituida` já existe).
