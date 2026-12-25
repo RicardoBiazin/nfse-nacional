@@ -53,6 +53,8 @@ Nacional e no ADN. Python 3.13, venv em `.venv`.
 - Cada leiaute tem o seu endereço na Sefin (`Ambiente.url_sefin`). O da nota gravada sai do XML dela
   (`Emissor._versao`), nunca do cadastro da empresa: consultar no outro diria que a DPS não existe.
 - O XML do 1.01 não pode mudar por causa do 1.02: empresa e tomador com CNPJ numérico seguem no 1.01.
+- O NSU pedido ao ADN é exclusivo: `distribuicao(n)` traz o que vem depois de `n`, e o ADN simulado dos
+  testes faz igual (`> nsu`). `controle_nsu.nsu_conferido` só avança em leitura seguida, desde o 0.
 - `autorizada` só com a NFS-e em mãos e vinda da mesma DPS; na dúvida é `indefinida`.
 - Na web, rota que fala com a rede é `def` (thread), nunca `async def`; POST que emite toma a ficha.
 - Padrão de ambiente é Produção Restrita; produção exige confirmação explícita na interface.

@@ -451,7 +451,7 @@ def test_sincronizar_reconhece_nota_propria_com_letras(banco, cert_alfa):
     s.rota("GET", r"/contribuintes/DFe/", lambda u, k: resposta(200, {
         "StatusProcessamento": "DOCUMENTOS_LOCALIZADOS",
         "LoteDFe": [{"NSU": 1, "ChaveAcesso": CHAVE_ALFA, "TipoDocumento": "NFSE",
-                     "ArquivoXml": compactacao.para_gzip_b64(EXEMPLO)}]} if u.endswith("/1") or "/1?" in u
+                     "ArquivoXml": compactacao.para_gzip_b64(EXEMPLO)}]} if u.endswith("/0")
         else {"StatusProcessamento": "NENHUM_DOCUMENTO_LOCALIZADO", "LoteDFe": []}))
     assert Emissor(banco, e, cert_alfa, sessao=s).sincronizar() == 1
     assert banco.nota_por_chave(CHAVE_ALFA)["origem"] == "emitida"

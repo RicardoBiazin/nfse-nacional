@@ -210,12 +210,13 @@ def test_sincronizacao_adn(banco, empresa, certificado):
         CNPJ.encode(), b"99888777000166")
     chave_rec = "4115200" + "9" * 43
     lotes = {
-        1: [{"NSU": 1, "ChaveAcesso": CHAVE, "TipoDocumento": "NFSE",
+        # chave = NSU pedido, que é exclusivo: 0 traz a partir do 1
+        0: [{"NSU": 1, "ChaveAcesso": CHAVE, "TipoDocumento": "NFSE",
              "ArquivoXml": compactacao.para_gzip_b64(nfse_de(dps))},
             {"NSU": 2, "ChaveAcesso": chave_rec, "TipoDocumento": "NFSE",
              "ArquivoXml": compactacao.para_gzip_b64(
                  nfse_de(dps_rec, chave=chave_rec, numero="7", emitente="99888777000166"))}],
-        3: [{"NSU": 3, "ChaveAcesso": CHAVE, "TipoDocumento": "EVENTO",
+        2: [{"NSU": 3, "ChaveAcesso": CHAVE, "TipoDocumento": "EVENTO",
              "ArquivoXml": compactacao.para_gzip_b64(evento_cancelamento())}],
     }
 
@@ -239,7 +240,7 @@ def test_sincronizacao_adn(banco, empresa, certificado):
 
 
 def test_sincronizacao_recupera_nsu_que_o_adn_nao_entregou(banco, empresa, certificado):
-    """Caso real: o ADN entregou os NSU 31 e 32 sem o 30 (nota 18), que nunca mais veio."""
+    """Um documento que o ADN entrega com atraso entra na sincronização seguinte."""
     from nfse_nacional.dps import gerar_xml, para_bytes
     em = Emissor(banco, empresa, certificado, sessao=SessaoFalsa())
     item = {}
@@ -252,7 +253,7 @@ def test_sincronizacao_recupera_nsu_que_o_adn_nao_entregou(banco, empresa, certi
 
     def dfe(u, k):
         nsu = int(re.search(r"/DFe/(\d+)", u).group(1))
-        docs = [d for d in entregues if d["NSU"] >= nsu]
+        docs = [d for d in entregues if d["NSU"] > nsu]
         if not docs:
             return resposta(404, {"StatusProcessamento": "NENHUM_DOCUMENTO_LOCALIZADO"})
         return resposta(200, {"StatusProcessamento": "DOCUMENTOS_LOCALIZADOS",
@@ -265,6 +266,72 @@ def test_sincronizacao_recupera_nsu_que_o_adn_nao_entregou(banco, empresa, certi
     assert em.sincronizar() == 1
     assert banco.nota_por_chave(item[2]["ChaveAcesso"])["numero"] == "2"
     assert em.sincronizar() == 0
+
+
+# Até a 0.10.1 o app pedia "a partir do seguinte" e o NSU do ADN é exclusivo: pulava um documento.
+
+def _adn_com(em, quantos):
+    """ADN simulado como o real: lotes de 50 com os documentos DEPOIS do NSU pedido."""
+    from nfse_nacional.dps import gerar_xml, para_bytes
+    docs = []
+    for n in range(1, quantos + 1):
+        chave = CHAVE[:-14] + str(n).rjust(14, "0")
+        dps = para_bytes(gerar_xml(em.montar_dps(dados(), 200 + n)))
+        docs.append({"NSU": n, "ChaveAcesso": chave, "TipoDocumento": "NFSE",
+                     "ArquivoXml": compactacao.para_gzip_b64(nfse_de(dps, chave=chave, numero=str(n)))})
+    pedidos = []
+
+    def dfe(u, k):
+        pedidos.append(int(re.search(r"/DFe/(\d+)", u).group(1)))
+        lote = [d for d in docs if d["NSU"] > pedidos[-1]][:50]
+        if not lote:
+            return resposta(404, {"StatusProcessamento": "NENHUM_DOCUMENTO_LOCALIZADO"})
+        return resposta(200, {"StatusProcessamento": "DOCUMENTOS_LOCALIZADOS", "LoteDFe": lote})
+    em._sessao.rota("GET", r"/contribuintes/DFe/", dfe)
+    return pedidos
+
+
+def _numeros(banco, empresa):
+    return sorted(int(n["numero"]) for n in banco.notas(empresa.id, empresa.ambiente))
+
+
+def test_sincronizacao_nao_pula_o_primeiro_nem_a_virada_do_lote(banco, empresa, certificado):
+    em = Emissor(banco, empresa, certificado, sessao=SessaoFalsa())
+    pedidos = _adn_com(em, 103)
+    assert em.sincronizar() == 103
+    assert _numeros(banco, empresa) == list(range(1, 104))
+    assert pedidos == [0, 50, 100, 103]
+    pedidos.clear()
+    assert em.sincronizar() == 0                    # a rotina só relê os últimos 50
+    assert pedidos == [53, 103]
+
+
+def test_banco_de_versao_anterior_recupera_o_que_foi_pulado(tmp_path, certificado):
+    """Banco da 0.10.1: sem a coluna, com o NSU adiantado e os documentos 1 e 52 perdidos."""
+    import sqlite3
+    from nfse_nacional.banco import Banco, Empresa
+    arq = tmp_path / "antigo.db"
+    b = Banco(arq)
+    empresa = b.salvar_empresa(Empresa(cnpj=CNPJ, razao="EMPRESA EXEMPLO LTDA", c_mun="4205407"))
+    em = Emissor(b, empresa, certificado, sessao=SessaoFalsa())
+    _adn_com(em, 120)
+    em.sincronizar()
+    b.con.execute("DELETE FROM notas WHERE numero IN ('1', '52')")
+    b.fechar()
+    c = sqlite3.connect(arq); c.execute("ALTER TABLE controle_nsu DROP COLUMN nsu_conferido"); c.commit(); c.close()
+
+    b = Banco(arq)
+    assert (b.ultimo_nsu(empresa.id, empresa.ambiente), b.nsu_conferido(empresa.id, empresa.ambiente)) == (120, 0)
+    em = Emissor(b, empresa, certificado, sessao=SessaoFalsa())
+    pedidos = _adn_com(em, 120)
+    # Interrompida no primeiro lote, a releitura continua de onde parou.
+    assert em.sincronizar(max_lotes=1) == 1 and b.nsu_conferido(empresa.id, empresa.ambiente) == 50
+    assert em.sincronizar() == 1
+    assert _numeros(b, empresa) == list(range(1, 121))
+    assert pedidos == [0, 50, 100, 120]
+    pedidos.clear()
+    assert em.sincronizar() == 0 and pedidos == [70, 120]     # depois volta ao normal
+    b.fechar()
 
 
 def test_reserva_de_numero_e_definir_proximo(banco, empresa):

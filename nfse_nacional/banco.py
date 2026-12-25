@@ -106,6 +106,7 @@ CREATE TABLE IF NOT EXISTS controle_nsu (
     ambiente TEXT NOT NULL,
     ultimo_nsu INTEGER NOT NULL DEFAULT 0,
     atualizado_em TEXT,
+    nsu_conferido INTEGER NOT NULL DEFAULT 0,    -- até aqui foi lido sem pular nenhum documento
     PRIMARY KEY (empresa_id, ambiente)
 );
 CREATE TABLE IF NOT EXISTS notas (
@@ -314,6 +315,9 @@ class Banco:
         self._migrar_notas_por_empresa()
         self.con.executescript(ESQUEMA)
         self._criar_coluna("empresas", "leiaute", "TEXT NOT NULL DEFAULT ''")      # 0.10.0
+        # 0.10.2: até a 0.10.1 a sincronização pulava documentos. Em banco antigo a coluna nasce 0,
+        # e a próxima sincronização relê tudo uma vez.
+        self._criar_coluna("controle_nsu", "nsu_conferido", "INTEGER NOT NULL DEFAULT 0")
         # Até a 0.7.1 a lista de tomadores era única para todas as empresas: liga cada
         # tomador às empresas que já emitiram nota para ele.
         self.con.execute(
@@ -610,12 +614,20 @@ class Banco:
                              (empresa_id, ambiente)).fetchone()
         return r[0] if r else 0
 
-    def gravar_nsu(self, empresa_id: int, ambiente: str, nsu: int):
+    def nsu_conferido(self, empresa_id: int, ambiente: str) -> int:
+        r = self.con.execute("SELECT nsu_conferido FROM controle_nsu WHERE empresa_id=? AND ambiente=?",
+                             (empresa_id, ambiente)).fetchone()
+        return r[0] if r else 0
+
+    def gravar_nsu(self, empresa_id: int, ambiente: str, nsu: int, conferido: int = 0):
+        """`nsu`: o maior já visto. `conferido`: até onde a leitura foi seguida, sem pular nenhum."""
         self.con.execute(
-            "INSERT INTO controle_nsu (empresa_id, ambiente, ultimo_nsu, atualizado_em) "
-            "VALUES (?, ?, ?, ?) ON CONFLICT(empresa_id, ambiente) DO UPDATE SET "
-            "ultimo_nsu=MAX(ultimo_nsu, excluded.ultimo_nsu), atualizado_em=excluded.atualizado_em",
-            (empresa_id, ambiente, nsu, _agora()))
+            "INSERT INTO controle_nsu (empresa_id, ambiente, ultimo_nsu, nsu_conferido, atualizado_em) "
+            "VALUES (?, ?, ?, ?, ?) ON CONFLICT(empresa_id, ambiente) DO UPDATE SET "
+            "ultimo_nsu=MAX(ultimo_nsu, excluded.ultimo_nsu), "
+            "nsu_conferido=MAX(nsu_conferido, excluded.nsu_conferido), "
+            "atualizado_em=excluded.atualizado_em",
+            (empresa_id, ambiente, nsu, conferido, _agora()))
 
     # ------------------------------------------------------------ notas
     def inserir_nota(self, **campos) -> int:

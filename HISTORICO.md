@@ -175,6 +175,20 @@ Não testado ainda contra o servidor real: precisa de um certificado A1 ICP-Bras
 - Executáveis publicados em GitHub Releases.
 
 
+## 0.10.2 — 25/12/2026
+
+- **A sincronização pulava documentos.** O ADN entrega os documentos *depois* do número (NSU) pedido, e o
+  programa pedia já a partir do seguinte. O primeiro documento de cada empresa nunca chegava e, na
+  primeira carga, podia faltar mais um a cada 50, sem aviso. Notas emitidas pelo programa não eram
+  afetadas; podiam faltar notas recebidas, notas emitidas por outro sistema e eventos de cancelamento.
+- **O que faltou é recuperado sozinho:** a primeira sincronização depois de atualizar relê tudo uma
+  vez, em cada empresa e ambiente, e grava só o que não estiver no banco. Se for interrompida, continua
+  de onde parou.
+- **Notas recebidas no leiaute 1.02 chegam pela sincronização**, no mesmo endereço de sempre. O endereço
+  `/v2` do ADN só recebe lotes de documentos, não distribui.
+
+Conferido no ADN de produção com duas empresas: todos os documentos chegaram, inclusive o primeiro.
+
 ## 0.10.1 — 23/12/2026
 
 - **Nota "indefinida" agora é resolvida.** Quando a conexão caía no envio, o programa consultava a DPS

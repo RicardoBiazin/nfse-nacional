@@ -248,7 +248,7 @@ def test_documento_ilegivel_nao_trava_a_sincronizacao(banco, empresa, certificad
 
     def dist(u, _k):
         lote = [{"NSU": n, "ArquivoXml": compactacao.para_gzip_b64(x)} for n, x in docs
-                if n >= int(u.rsplit("/", 1)[1])]
+                if n > int(u.rsplit("/", 1)[1])]       # o NSU pedido é exclusivo
         return resposta(200, {"LoteDFe": lote}) if lote else resposta(404, {})
     s = SessaoFalsa(); s.rota("GET", r"/DFe/", dist)
     em = Emissor(banco, empresa, certificado, sessao=s)

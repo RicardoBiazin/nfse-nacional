@@ -570,9 +570,13 @@ class Emissor:
                     max_lotes: int = 200) -> int:
         """Baixa do ADN tudo a partir do último NSU (emitidas e recebidas). Devolve a contagem.
 
-        Relê também os últimos REVISAR_NSU já vistos: um documento que o ADN não entregou na
-        primeira passada (NSU 30 da RVJV, nota 18, ficou de fora com 31 e 32 gravados) entra
-        na sincronização seguinte em vez de se perder para sempre.
+        O NSU pedido ao ADN é exclusivo: vêm os documentos depois dele. Até a 0.10.1 o app pedia
+        a partir do seguinte e pulava um: sempre o primeiro da empresa e, na carga inicial, um a
+        cada lote. Por isso o banco guarda `nsu_conferido`, até onde a leitura foi seguida; num
+        banco antigo ele é 0, e a primeira sincronização relê tudo e grava o que falta.
+
+        Relê também os últimos REVISAR_NSU já vistos, para um documento que o ADN entregue com
+        atraso entrar na sincronização seguinte em vez de se perder.
 
         Documento que o app não consegue ler não segura os seguintes: fica guardado em
         `documentos_pendentes`, entra em `self.falhas` e é tentado de novo na próxima vez."""
@@ -581,10 +585,11 @@ class Emissor:
         self.falhas = []
         self._tentar_pendentes()
         visto = ultimo = self.banco.ultimo_nsu(e.id, e.ambiente)
-        inicio = max(0, ultimo - self.REVISAR_NSU)
+        conferido = self.banco.nsu_conferido(e.id, e.ambiente)
+        inicio = max(0, min(ultimo - self.REVISAR_NSU, conferido))
         total = 0
         for _ in range(max_lotes):
-            lote = self.adn.distribuicao(inicio + 1, cnpj_consulta=e.cnpj)
+            lote = self.adn.distribuicao(inicio, cnpj_consulta=e.cnpj)
             novos = [d for d in lote.documentos if d.nsu > inicio]
             if not novos:
                 break
@@ -599,8 +604,8 @@ class Emissor:
                     self._adiar(doc.nsu, doc.xml, erro)
                 inicio = doc.nsu
                 ultimo = max(ultimo, doc.nsu)
-            if ultimo > visto:
-                self.banco.gravar_nsu(e.id, e.ambiente, ultimo)
+            if ultimo > visto or inicio > conferido:
+                self.banco.gravar_nsu(e.id, e.ambiente, ultimo, inicio)
             avisar(f"NSU {inicio}: {total} documento(s) baixado(s)")
             if lote.maior_nsu is not None and inicio >= lote.maior_nsu:
                 break

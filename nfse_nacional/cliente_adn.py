@@ -35,7 +35,8 @@ class ClienteADN:
 
     def distribuicao(self, nsu: int, cnpj_consulta: str | None = None,
                      lote: bool = True) -> LoteDistribuicao:
-        """GET /contribuintes/DFe/{NSU}: documentos a partir do NSU (até 50 em lote)."""
+        """GET /contribuintes/DFe/{NSU}: documentos DEPOIS do NSU, que é exclusivo (até 50 em lote).
+        O primeiro documento só vem pedindo 0 (conferido no ADN de produção em 25/12/2026)."""
         params = {"lote": "true" if lote else "false"}
         if cnpj_consulta:
             params["cnpjConsulta"] = cnpj_consulta
