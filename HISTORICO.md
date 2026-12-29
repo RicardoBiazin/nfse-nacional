@@ -175,6 +175,21 @@ Não testado ainda contra o servidor real: precisa de um certificado A1 ICP-Bras
 - Executáveis publicados em GitHub Releases.
 
 
+## 0.11.0 (web 0.2.0) — 29/12/2026
+
+**DANFSe v2.1 (NT 008 v1.03.01, de 15/12/2026)**, no desktop e na web.
+
+- Bloco novo "Simples Nacional" (receita bruta, alíquota e valor do IBS e da CBS), campo "Reg. Apur. Tributária pelo SN
+  para IBS/CBS", linha "Código da Atividade do Simples Nacional" e a opção "Optante Pendente".
+- "Total de Ajustes (Deduções/Reduções)" no lugar de "Total Deduções/Reduções"; no IBS/CBS, "Ajustes da Base de Cálculo" e
+  "Base de Cálculo Após Ajustes".
+- PIS/COFINS retidos (código 1) saem da apuração própria e entram nas contribuições retidas.
+- Sem IBS/CBS na DPS, "Valor Líquido + IBS/CBS" repete o valor líquido (antes R$ 0,00).
+- Descrição do serviço e informações complementares dividem o espaço que sobra, com quebra pela largura do texto.
+- Corrigido (desktop): sem o grupo IBSCBS, a "Base de Cálculo" do IBS/CBS mostrava a do ISSQN.
+- Os campos `regApIBSCBSSN`, `cAtvSN`, `vReceitaBrutaSN` e `gTribSN` ainda não estão no XSD 1.02: são lidos quando
+  vierem no XML, mas o emissor não os envia e não foram testados com XML real da Sefin.
+
 ## 0.10.2 — 25/12/2026
 
 - **A sincronização pulava documentos.** O ADN entrega os documentos *depois* do número (NSU) pedido, e o

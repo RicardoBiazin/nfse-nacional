@@ -1,4 +1,4 @@
-// DANFSe v2.0 no navegador, a partir do XML da NFS-e (NT SE/CGNFS-e 008/2026).
+// DANFSe v2.1 no navegador, a partir do XML da NFS-e (NT SE/CGNFS-e 008 v1.03, DANFSe Padrão).
 // Porte de nfse_nacional/danfse.py (o mesmo layout do app desktop): A4 retrato, página
 // única, medidas em cm a partir do canto superior esquerdo (tabela do item 2.4.5 da NT).
 // A API de DANFSe do governo foi suspensa em 07/2026; a NT manda o emissor gerar.
@@ -16,6 +16,9 @@ const ALT_LINHA = 0.63;
 const PT = 2.54 / 72;                 // 1 ponto em cm
 const CINZA = [242, 242, 242];        // sombreamento 5 %
 const ALTURA_UTIL = 29.10;
+const Y_CANHOTO = 28.14;
+const FIM_PAGINA = 29.40;             // borda inferior do corpo
+const ALT_TEXTO = 0.30;               // entrelinha do texto corrido
 
 export const UF_POR_CODIGO = {
   11: "RO", 12: "AC", 13: "AM", 14: "RR", 15: "PA", 16: "AP", 17: "TO", 21: "MA", 22: "PI", 23: "CE",
@@ -29,7 +32,22 @@ const C_STAT = { 100: "NFS-e Gerada", 101: "NFS-e de Substituição Gerada", 102
 const FIN_NFSE = { 0: "NFS-e regular" };
 const AMB_GER = { 1: "Prefeitura", 2: "Sistema Nacional NFS-e" };
 const TP_AMB = { 1: "Produção", 2: "Homologação" };
-const OP_SIMP = { 1: "Não Optante", 2: "Optante - Microempreendedor Individual (MEI)", 3: "Optante - Microempresa ou Empresa de Pequeno Porte (ME/EPP)" };
+const OP_SIMP = { 1: "Não Optante", 2: "Optante - Microempreendedor Individual (MEI)", 3: "Optante - Microempresa ou Empresa de Pequeno Porte (ME/EPP)", 4: "Optante Pendente" };
+const SIMPLES = ["2", "3", "4"];      // opSimpNac que tem o bloco "Simples Nacional" (item 2.3.3)
+// Códigos criados pela NT 009 v1.02; o XSD 1.02 de 08/12/2026 ainda não os traz.
+const REG_AP_IBSCBS_SN = { 1: "IBS e CBS apurados pelo SN", 2: "CBS apurada pelo SN e IBS apurado pelo regime regular", 3: "IBS e CBS apurados pelo regime regular" };
+const OBRA_SN = "Prestação de serviços da área da construção civil relacionados nos subitens 7.02 e 7.05 da lista anexa à LC 116/2003 - Anexo ";
+const ATV_SN = {
+  7: "Prestação de serviços, cessão de direitos, de uso ou de espaço com incidência do ISS, tributados exclusivamente pelo Anexo III",
+  8: "Prestação de serviços contábeis autorizados a pagar o ISS em valor fixo em guia do Município - Anexo III",
+  9: "Prestação de serviços - Sujeitos ao Fator \u201cR\u201d - Anexo III ou V",
+  10: "Prestação de serviços de transporte municipal rodoviário, metroviário, ferroviário e aquaviário de passageiros relacionados no subitem 16.01 da lista anexa à LC 116/2003 - Anexo III",
+  11: "Locação de bens móveis e operações com serviços, bens imateriais e direitos, inclusive com bens imóveis, sem incidência de ISS - Anexo III",
+  12: `${OBRA_SN}III`,
+  13: `${OBRA_SN}IV`,
+  14: "Prestação de serviços - Anexo IV",
+  90: "Operações não tributadas",
+};
 const REG_AP_SN = {
   1: "Regime de apuração dos tributos federais e municipal pelo Simples Nacional",
   2: "Regime de apuração dos tributos federais pelo SN e ISSQN por fora do SN conforme respectiva legislação municipal do tributo",
@@ -72,20 +90,10 @@ const tribNac = (v) => (v.length === 6 ? `${v.slice(0, 2)}.${v.slice(2, 4)}.${v.
 const nbs = (v) => (v.length === 9 ? `${v[0]}.${v.slice(1, 5)}.${v.slice(5, 7)}.${v.slice(7, 9)}` : v);
 const corta = (s, lim) => (s.length <= lim ? s : s.slice(0, lim - 3) + "...");
 
-/** Quebra por palavras em linhas de até n caracteres (como textwrap.wrap). */
-function quebrar(texto, n) {
-  const linhas = [];
-  for (const par of String(texto).split(/\r?\n/)) {
-    let atual = "";
-    for (const palavra of par.split(/\s+/).filter(Boolean)) {
-      if (!atual) atual = palavra;
-      else if ((atual + " " + palavra).length <= n) atual += " " + palavra;
-      else { linhas.push(atual); atual = palavra; }
-      while (atual.length > n) { linhas.push(atual.slice(0, n)); atual = atual.slice(n); }
-    }
-    linhas.push(atual);
-  }
-  return linhas;
+/** Soma os valores informados; "" quando nenhum veio no XML. */
+function soma(...valores) {
+  const v = valores.filter(Boolean);
+  return v.length ? v.reduce((a, b) => a + Number(b), 0).toFixed(2) : "";
 }
 
 // ------------------------------------------------------------------ folha
@@ -121,6 +129,30 @@ class Folha {
     if (this.d.getTextWidth(s) <= max) return s;
     while (s && this.d.getTextWidth(s + "...") > max) s = s.slice(0, -1);
     return s + "...";
+  }
+  /** Quebra pela largura medida na fonte: linha nenhuma precisa ser cortada no desenho. */
+  quebrar(s, largura = LARG - 0.1, tam = 7) {
+    this.fonte(false, tam);
+    const max = largura - 4 * PT;
+    const mede = (v) => this.d.getTextWidth(v);
+    const linhas = [];
+    for (const par of String(s).split(/\r?\n/)) {
+      let atual = "";
+      for (const palavra of par.split(/\s+/).filter(Boolean)) {
+        const junto = atual ? `${atual} ${palavra}` : palavra;
+        if (mede(junto) <= max) { atual = junto; continue; }
+        if (atual) linhas.push(atual);
+        atual = palavra;
+        while (mede(atual) > max) {             // palavra maior que a linha
+          let k = atual.length - 1;
+          while (k > 1 && mede(atual.slice(0, k)) > max) k--;
+          linhas.push(atual.slice(0, k));
+          atual = atual.slice(k);
+        }
+      }
+      linhas.push(atual);
+    }
+    return linhas;
   }
   campo(col, rotulo, valor, { span = 1, maiusc = false } = {}) {
     const x = COLS[col] + 0.05;
@@ -177,7 +209,7 @@ function cabecalho(f, inf, dps, logo) {
   f.y = 0.30;
   f.caixa(X0, f.y, LARG, 1.16, CINZA);
   if (logo) f.d.addImage(logo, "PNG", 0.49, 0.44, 4.0, 0.81);
-  f.texto(5.41, 0.70, "DANFSe v2.0", { negrito: true, tam: 9, centroW: 10.19 });
+  f.texto(5.41, 0.70, "DANFSe v2.1", { negrito: true, tam: 9, centroW: 10.19 });
   f.texto(5.41, 1.05, "Documento Auxiliar da NFS-e", { negrito: true, tam: 9, centroW: 10.19 });
   if (t(dps, "tpAmb") === "2") {
     f.texto(5.41, 1.40, "NFS-e SEM VALIDADE JURÍDICA", { negrito: true, tam: 9, cor: [217, 0, 0], centroW: 10.19 });
@@ -267,14 +299,22 @@ function prestador(f, inf, dps, nomeMunicipio) {
     f.campo(2, "E-mail", t(prest, "email"), { span: 2 });
     f.novaLinha();
   }
-  const reg = no(prest, "regTrib");
-  f.campo(0, "Simples Nacional na Data de Competência", corta(OP_SIMP[t(reg, "opSimpNac")] || "", 40));
-  f.campo(1, "Regime de Apuração Tributária pelo SN", corta(REG_AP_SN[t(reg, "regApTribSN")] || "", 80), { span: 3 });
-  f.novaLinha();
+  regimeSn(f, prest);
   f.linhaH(f.y);
 }
 
-function servico(f, inf, dps, nomeMunicipio) {
+/** Linha do Simples Nacional no bloco do prestador (item 2.1.3). */
+function regimeSn(f, prest) {
+  const reg = no(prest, "regTrib");
+  const op = t(reg, "opSimpNac"), ap = t(reg, "regApTribSN"), ibs = t(reg, "regApIBSCBSSN");
+  f.campo(0, "Simples Nacional na Data de Competência", corta(OP_SIMP[op] || op, 40));
+  f.campo(1, "Regime de Apuração Tributária pelo SN", corta(REG_AP_SN[ap] || ap, 80), { span: 2 });
+  f.campo(3, "Reg. Apur. Tributária pelo SN para IBS/CBS", corta(REG_AP_IBSCBS_SN[ibs] || ibs, 40));
+  f.novaLinha();
+}
+
+/** abaixo: altura dos blocos entre o serviço e as informações complementares. */
+function servico(f, inf, dps, nomeMunicipio, abaixo, canhoto) {
   const cTrib = t(dps, "serv/cServ/cTribNac");
   const cTribMun = t(dps, "serv/cServ/cTribMun");
   const loc = t(dps, "serv/locPrest/cLocPrestacao");
@@ -287,11 +327,36 @@ function servico(f, inf, dps, nomeMunicipio) {
   f.novaLinha();
   f.texto(X0 + 0.05, f.y + 0.26, f.caber(corta(t(inf, "xTribMun") || t(inf, "xTribNac"), 170), LARG - 0.1));
   f.y += 0.38;
-  const linhas = quebrar(corta(t(dps, "serv/cServ/xDescServ"), 1300), 165).slice(0, 14);
+  const atv = t(dps, "serv/cServ/cAtvSN");
+  if (atv) {                                                          // nota 6
+    f.campo(0, "Código da Atividade do Simples Nacional", corta(ATV_SN[atv.replace(/^0+/, "")] || atv, 170), { span: 4 });
+    f.novaLinha();
+  }
+  // Descrição do serviço (até 1300 caracteres): cresce no espaço que sobrar na página
   f.texto(X0 + 0.05, f.y + 0.24, "Descrição do Serviço", { negrito: true, tam: 6 });
-  linhas.forEach((ln, i) => f.texto(X0 + 0.05, f.y + 0.54 + i * 0.30, f.caber(ln, LARG - 0.1)));
-  f.y += Math.max(ALT_LINHA, 0.30 + 0.30 * linhas.length + 0.08);
+  let linhas = f.quebrar(corta(t(dps, "serv/cServ/xDescServ"), 1300));
+  const cabem = linhasDescricao(f, inf, dps, linhas.length, abaixo, canhoto);
+  if (cabem < linhas.length) {
+    linhas = linhas.slice(0, cabem);
+    linhas[cabem - 1] = f.caber(`${linhas[cabem - 1]}...`, LARG - 0.1);
+  }
+  linhas.forEach((ln, i) => f.texto(X0 + 0.05, f.y + 0.54 + i * ALT_TEXTO, ln));
+  f.y += Math.max(ALT_LINHA, 0.30 + ALT_TEXTO * linhas.length + 0.08);
   f.linhaH(f.y);
+}
+
+/** Última posição (cm) para uma linha das informações complementares. */
+const limiteTexto = (canhoto) => (canhoto ? Y_CANHOTO : FIM_PAGINA) - 0.10;
+
+/** Divide o espaço livre entre a descrição do serviço e as informações complementares. */
+function linhasDescricao(f, inf, dps, pedidas, abaixo, canhoto) {
+  const partes = partesComplementares(inf, dps);
+  const cheias = linhasComplementares(f, partes, 999).length + 1;      // + totais aproximados
+  const minimas = Math.min(cheias, f.quebrar(junta(partes, partes[0][1] ? "..." : "")).length + 1);
+  // 0.38 sob a descrição + 0.39 do título + 0.35 até a primeira linha complementar
+  const total = Math.floor((limiteTexto(canhoto) - f.y - 1.12 - abaixo) / ALT_TEXTO + 1e-6) + 1;
+  if (pedidas + cheias <= total) return pedidas;
+  return Math.max(1, Math.min(pedidas, Math.max(total - cheias, Math.floor(total / 2)), total - minimas));
 }
 
 function issqn(f, inf, dps) {
@@ -317,13 +382,14 @@ function issqn(f, inf, dps) {
     f.novaLinha();
   }
   const tpBm = t(inf, "valores/tpBM"), vBm = t(inf, "valores/vCalcBM");
-  const vDr = t(inf, "valores/vCalcAjusteBCISSQN") || t(inf, "valores/vCalcDR")
-    || t(dps, "valores/vAjusteBC/vAjusteBCISSQN") || t(dps, "valores/vDedRed/vDR");
+  // NT 008 v1.03.01: no 1.02 soma o ajuste informado na DPS com o calculado na NFS-e.
+  const vDr = soma(t(dps, "valores/vAjusteBC/vAjusteBCISSQN"), t(inf, "valores/vCalcAjusteBCISSQN"))
+    || t(inf, "valores/vCalcDR") || t(dps, "valores/vDedRed/vDR");
   const vDesc = t(dps, "valores/vDescCondIncond/vDescIncond");
   if (tpBm || vBm || vDr || vDesc) {
     f.campo(0, "Benefício Municipal", TP_BM[tpBm] || tpBm);
     f.campo(1, "Cálculo do BM", moeda(vBm));
-    f.campo(2, "Total Deduções/Reduções", moeda(vDr));
+    f.campo(2, "Total de Ajustes (Deduções/Reduções)", moeda(vDr));
     f.campo(3, "Desconto Incondicionado", moeda(vDesc));
     f.novaLinha();
   }
@@ -337,15 +403,20 @@ function issqn(f, inf, dps) {
 
 function federal(f, dps) {
   const tf = no(dps, "valores/trib/tribFed");
+  const ret = t(tf, "piscofins/tpRetPisCofins");
+  let pis = t(tf, "piscofins/vPis"), cofins = t(tf, "piscofins/vCofins"), retidas = t(tf, "vRetCSLL");
+  if (ret === "1") {        // PIS/COFINS retidos: saem da apuração própria e entram nas retidas
+    retidas = soma(retidas, pis, cofins);
+    pis = cofins = "0";
+  }
   f.tituloBloco("Tributação Federal (exceto CBS)");
   f.campo(1, "IRRF", moeda(t(tf, "vRetIRRF")));
   f.campo(2, "Contribuição Previdenciária - Retida", moeda(t(tf, "vRetCP")));
-  f.campo(3, "Contribuições Sociais - Retidas", moeda(t(tf, "vRetCSLL")));
+  f.campo(3, "Contribuições Sociais - Retidas", moeda(retidas));
   f.novaLinha();
-  if (t(dps, "dCompet").slice(0, 4) <= "2026") {
-    f.campo(0, "PIS - Débito Apuração Própria", moeda(t(tf, "piscofins/vPis")));
-    f.campo(1, "COFINS - Débito Apuração Própria", moeda(t(tf, "piscofins/vCofins")));
-    const ret = t(tf, "piscofins/tpRetPisCofins");
+  if (t(dps, "dCompet").slice(0, 4) <= "2026") {                     // nota 7
+    f.campo(0, "PIS - Débito Apuração Própria", moeda(pis));
+    f.campo(1, "COFINS - Débito Apuração Própria", moeda(cofins));
     f.campo(2, "Descrição Contrib. Sociais - Retidas", RET_PIS[ret] ? `${ret} - ${RET_PIS[ret]}` : "", { span: 2 });
     f.novaLinha();
   }
@@ -363,16 +434,17 @@ function ibscbs(f, inf, dps) {
   f.campo(1, "CST / cClassTrib", `${sit("CST")} / ${sit("cClassTrib")}`);
   f.campo(2, "Indicador de Operação / Código IBGE Incidência / Município Incidência / Sigla UF", ind, { span: 2 });
   f.novaLinha();
-  let soma = 0;
+  let ajustes = 0;
   // vCalcReeRepRes (1.01) virou vCalcAjusteBCIBSCBS ou, na locação de imóveis, vCalcAjusteBCLocImoveis.
   for (const c of [t(dps, "valores/vDescCondIncond/vDescIncond"), v("valores/vCalcReeRepRes"),
     v("valores/vCalcAjusteBCIBSCBS"), v("valores/vCalcAjusteBCLocImoveis"), t(inf, "valores/vISSQN"),
-    t(dps, "valores/trib/tribFed/piscofins/vPis"), t(dps, "valores/trib/tribFed/piscofins/vCofins")]) {
-    if (c) soma += Number(c);
+    t(dps, "valores/trib/tribFed/piscofins/vPis"), t(dps, "valores/trib/tribFed/piscofins/vCofins"),
+    t(dps, "valores/vAjusteBC/vAjusteBCIBSCBSComExt")]) {            // pode ser negativo
+    if (c) ajustes += Number(c);
   }
   const red = [["uf", "pRedAliqUF"], ["mun", "pRedAliqMun"], ["fed", "pRedAliqCBS"]].map(([a, b]) => perc(v(`valores/${a}/${b}`)) || "-").join(" / ");
-  f.campo(0, "Exclusões e Reduções da Base de Cálculo", moeda(soma));
-  f.campo(1, "Base de Cálculo Após Exclusões e Reduções", moeda(v("valores/vBC")));
+  f.campo(0, "Ajustes da Base de Cálculo", moeda(Math.abs(ajustes)));       // sem o sinal (NT)
+  f.campo(1, "Base de Cálculo Após Ajustes", moeda(v("valores/vBC")));
   f.campo(2, "Red. Alíquota IBS / Red. Alíquota CBS", red);
   f.campo(3, "Alíquota - IBS UF / IBS Mun", `${perc(v("valores/uf/pIBSUF")) || "-"} / ${perc(v("valores/mun/pIBSMun")) || "-"}`);
   f.novaLinha();
@@ -389,6 +461,24 @@ function ibscbs(f, inf, dps) {
   f.linhaH(f.y);
 }
 
+/** Bloco "Simples Nacional" (item 2.1.11); suprimido para não optante (item 2.3.3). */
+function simples(f, inf, dps) {
+  if (!SIMPLES.includes(t(dps, "prest/regTrib/opSimpNac"))) return;
+  const g = no(inf, "IBSCBS");
+  const [aliqIbs, vIbs, aliqCbs, vCbs] = ["pIBSSN", "vIBSSN", "pCBSSN", "vCBSSN"].map((c) => t(g, `totCIBS/gTribSN/${c}`));
+  f.tituloBloco("Simples Nacional");
+  f.campo(1, "Receita Bruta no Simples Nacional", moeda(t(g, "valores/vReceitaBrutaSN")));
+  f.novaLinha();
+  if (aliqIbs || vIbs || aliqCbs || vCbs) {                           // nota 6
+    f.campo(0, "Alíq. Total do IBS no Simples Nacional", perc(aliqIbs));
+    f.campo(1, "Valor Apurado do IBS no Simples Nacional", moeda(vIbs));
+    f.campo(2, "Alíq. da CBS no Simples Nacional", perc(aliqCbs));
+    f.campo(3, "Valor Apurado da CBS no Simples Nacional", moeda(vCbs));
+    f.novaLinha();
+  }
+  f.linhaH(f.y);
+}
+
 function totais(f, inf, dps) {
   const g = no(inf, "IBSCBS");
   const tot = Number(t(g, "totCIBS/gIBS/vIBSTot") || 0) + Number(t(g, "totCIBS/gCBS/vCBS") || 0);
@@ -401,8 +491,9 @@ function totais(f, inf, dps) {
   f.campo(0, "Total das Retenções (ISSQN / Federais)", moeda(t(inf, "valores/vTotalRet")));
   f.campo(1, "Valor Líquido da NFS-e", moeda(t(inf, "valores/vLiq")));
   f.campo(2, "Total do IBS/CBS", moeda(tot));
-  // Sem grupo IBSCBS o DANFSe oficial imprime R$ 0,00; mantém igual.
-  f.campo(3, "Valor Líquido da NFS-e + IBS/CBS", moeda(t(g, "totCIBS/vTotNF") || "0"));
+  // NT 008 v1.03: sem o grupo IBSCBS na DPS, este campo repete o valor líquido.
+  const totalNf = no(dps, "IBSCBS") ? t(g, "totCIBS/vTotNF") : t(inf, "valores/vLiq");
+  f.campo(3, "Valor Líquido da NFS-e + IBS/CBS", moeda(totalNf));
   f.novaLinha(0.67);
   f.linhaH(f.y);
 }
@@ -410,37 +501,86 @@ function totais(f, inf, dps) {
 function totaisAproximados(dps) {
   const tt = no(dps, "valores/trib/totTrib");
   let fed = "-", est = "-", mun = "-";
+  if (no(tt, "pTotTribSN")) return `Alíquota no Simples Nacional: ${perc(t(tt, "pTotTribSN")) || "-"}`;   // nota 12
   if (no(tt, "vTotTrib")) [fed, est, mun] = ["vTotTribFed", "vTotTribEst", "vTotTribMun"].map((c) => moeda(t(tt, `vTotTrib/${c}`)) || "-");
   else if (no(tt, "pTotTrib")) [fed, est, mun] = ["pTotTribFed", "pTotTribEst", "pTotTribMun"].map((c) => perc(t(tt, `pTotTrib/${c}`)) || "-");
   return `Totais aproximados dos Tributos cfe. Lei n° 12.741/2012: Federais: ${fed}; Estaduais: ${est}; Municipais: ${mun};`;
 }
 
-function complementares(f, inf, dps, canhoto) {
+/** Valores (sem repetir) dos caminhos, separados por vírgula; há grupos que repetem. */
+function valoresDe(base, ...caminhos) {
+  const achados = caminhos.flatMap((c) => c.split("/").reduce((els, nome) => els.flatMap((el) => todos(el, nome)), base ? [base] : []));
+  return [...new Set(achados.map((e) => e.textContent.trim()).filter(Boolean))].join(", ");
+}
+
+/** [rótulo, valor] na ordem da NT (notas 8 a 11). A primeira é sempre o xInfComp. */
+function partesComplementares(inf, dps) {
   const ic = no(dps, "serv/infoCompl");
-  const partes = [
-    ["Inf. Cont.:", t(ic, "xInfComp")], ["NFS-e Subst.:", t(dps, "subst/chSubstda")], ["Doc. Ref.:", t(ic, "docRef")],
-    ["Cod. Obra:", t(dps, "serv/obra/cObra")],
-    ["Insc. Imob.:", t(dps, "serv/obra/inscImobFisc") || t(dps, "IBSCBS/imovel/inscImobFisc")
-      || todos(no(dps, "IBSCBS/imovel"), "gUnidImob").map((u) => t(u, "inscImobFisc")).filter(Boolean).join(", ")],
-    ["Cod. Evt.:", t(dps, "serv/atvEvento/idAtvEvt")], ["Doc. Tec.:", t(ic, "idDocTec")], ["Núm. Ped.:", t(ic, "xPed")],
-    ["Item Ped.:", todos(no(ic, "gItemPed"), "xItemPed").map((e) => e.textContent).join(", ")],
+  const obra = no(dps, "serv/obra");
+  const imovel = no(dps, "IBSCBS/imovel");
+  const doImovel = (c) => valoresDe(imovel, c, `gUnidImob/${c}`);   // no 1.02 fica em gUnidImob (até 99 unidades)
+  const inscricoes = [...new Set([valoresDe(obra, "inscImobFisc"), doImovel("inscImobFisc")].filter(Boolean))].join(", ");
+  return [
+    ["Inf. Cont.:", t(ic, "xInfComp")],
+    ["NFS-e Subst.:", t(dps, "subst/chSubstda")],
+    ["Doc. Ref.:", t(ic, "docRef")],
+    ["Inf. Obra - Cód. Obra:", valoresDe(obra, "cObra")],
+    ["Inf. Obra - CIB:", valoresDe(obra, "cCIB")],
+    ["Inf. Obra - CEP:", cep(valoresDe(obra, "end/CEP"))],
+    ["Inf. Obra - CEP Ext.:", valoresDe(obra, "end/endExt/cEndPost")],
+    ["Inf. Imóvel - CIB:", doImovel("cCIB")],
+    ["Inf. Imóvel - CEP:", doImovel("end/CEP").split(", ").filter(Boolean).map(cep).join(", ")],
+    ["Insc. Imob.:", inscricoes],
+    ["Cod. Evt.:", t(dps, "serv/atvEvento/idAtvEvt")],
+    ["Doc. Tec.:", t(ic, "idDocTec")],
+    ["Núm. Ped.:", t(ic, "xPed")],
+    ["Item Ped.:", valoresDe(ic, "gItemPed/xItemPed")],
     ["Inf. A. T. Mun.:", t(inf, "xOutInf")],
-  ].filter(([, v]) => v).map(([r, v]) => `${r} ${v}`);
+  ];
+}
+
+const junta = (partes, infCont) => [[partes[0][0], infCont], ...partes.slice(1)]
+  .filter(([, v]) => v).map(([r, v]) => `${r} ${v}`).join(" | ");
+
+/** Linhas do texto complementar: se faltar espaço, abrevia o xInfComp antes dos demais. */
+function linhasComplementares(f, partes, maximo) {
+  const linhasDe = (infCont) => {
+    const texto = junta(partes, infCont);
+    return texto ? f.quebrar(corta(texto, 1997)) : [];
+  };
+  const cabe = (infCont) => junta(partes, infCont).length <= 1997 && linhasDe(infCont).length <= maximo;
+  let infCont = partes[0][1];
+  if (infCont && !cabe(infCont)) {
+    let menor = 0, maior = infCont.length - 1;
+    while (menor < maior) {
+      const meio = Math.floor((menor + maior + 1) / 2);
+      if (cabe(`${infCont.slice(0, meio).trimEnd()}...`)) menor = meio;
+      else maior = meio - 1;
+    }
+    infCont = `${infCont.slice(0, menor).trimEnd()}...`;
+  }
+  let linhas = linhasDe(infCont);
+  if (linhas.length > maximo) {
+    linhas = linhas.slice(0, Math.max(maximo, 0));
+    if (linhas.length) linhas[linhas.length - 1] = f.caber(`${linhas[linhas.length - 1]}...`, LARG - 0.1);
+  }
+  return linhas;
+}
+
+function complementares(f, inf, dps, canhoto) {
   f.caixa(X0, f.y, LARG, 0.39, CINZA);
   f.texto(X0 + 0.05, f.y + 0.28, "INFORMAÇÕES COMPLEMENTARES", { negrito: true });
   f.y += 0.39;
   f.linhaH(f.y);
-  const texto = corta(partes.join(" | "), 1997);
-  const linhas = texto ? quebrar(texto, 165) : [];
-  linhas.push(totaisAproximados(dps));
   let y = f.y + 0.35;
-  const limite = (canhoto ? 28.10 : 29.30) - 0.15;
-  for (const ln of linhas) {
-    if (y > limite) break;
+  const cabem = Math.floor((limiteTexto(canhoto) - y) / ALT_TEXTO + 1e-6) + 1;
+  // A linha dos totais aproximados é fixa: o resto se ajusta ao que sobra.
+  const linhas = linhasComplementares(f, partesComplementares(inf, dps), cabem - 1);
+  for (const ln of [...linhas, totaisAproximados(dps)]) {
     f.texto(X0 + 0.05, y, f.caber(ln, LARG - 0.1));
-    y += 0.30;
+    y += ALT_TEXTO;
   }
-  f.y = canhoto ? 28.10 : 29.40;
+  f.y = canhoto ? Y_CANHOTO : FIM_PAGINA;
 }
 
 function canhotoBloco(f, inf, chave) {
@@ -494,11 +634,17 @@ export function gerarDanfse(xmlDoc, { logo = null, municipios = {}, marca = "", 
   const interm = no(dps, "interm");
   if (interm) pessoa(f, "Intermediário da Operação", interm, nomeMunicipio);
   else { f.faixa("INTERMEDIÁRIO DA OPERAÇÃO NÃO IDENTIFICADO NA NFS-e"); f.linhaH(f.y); }
-  servico(f, inf, dps, nomeMunicipio);
-  issqn(f, inf, dps);
-  federal(f, dps);
-  ibscbs(f, inf, dps);
-  totais(f, inf, dps);
+  const depois = (folha) => {
+    issqn(folha, inf, dps);
+    federal(folha, dps);
+    ibscbs(folha, inf, dps);
+    simples(folha, inf, dps);
+    totais(folha, inf, dps);
+  };
+  const medida = new Folha(new jsPDF({ unit: "cm", format: "a4" }));   // só para medir a altura
+  depois(medida);
+  servico(f, inf, dps, nomeMunicipio, medida.y, canhoto);
+  depois(f);
   complementares(f, inf, dps, canhoto);
   if (canhoto) canhotoBloco(f, inf, chave);
   doc.setLineWidth(1 * PT);

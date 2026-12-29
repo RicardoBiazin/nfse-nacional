@@ -1,14 +1,14 @@
-"""DANFSe v2.0 gerado localmente a partir do XML da NFS-e (NT SE/CGNFS-e 008/2026).
+"""DANFSe v2.1 gerado localmente a partir do XML da NFS-e (NT SE/CGNFS-e 008 v1.03).
 
-A API de DANFSe do ADN foi suspensa em 1º/07/2026 (a própria NT 008 determina que os
-emissores gerem o documento). Layout: Anexo I da NT, A4 retrato, página única, medidas
-em cm a partir da margem superior esquerda, como na tabela do item 2.4.5.
+A API de DANFSe do ADN foi suspensa em 2026 (a própria NT 008 determina que os emissores
+gerem o documento). Layout: Anexo I da NT (DANFSe Padrão), A4 retrato, página única, medidas
+em cm a partir da margem superior esquerda, como na tabela do item 2.4.5. O "DANFSe
+Especial" (Anexo II: locações, imóveis, condomínios) não é gerado.
 """
 from __future__ import annotations
 
 import io
 import os
-import textwrap
 from datetime import datetime
 from decimal import Decimal
 from functools import lru_cache
@@ -36,7 +36,9 @@ ALT_LINHA = 0.63
 CINZA = Color(0.95, 0.95, 0.95)            # sombreamento 5 %
 CINZA_MARCA = Color(0.65, 0.65, 0.65, alpha=0.45)
 VERMELHO = Color(0.85, 0, 0)
-
+Y_CANHOTO = 28.14
+FIM_PAGINA = 29.40                         # borda inferior do corpo
+ALT_TEXTO = 0.30                           # entrelinha do texto corrido
 
 TP_EMIT = {"1": "Prestador", "2": "Tomador", "3": "Intermediário"}
 C_STAT = {"100": "NFS-e Gerada", "101": "NFS-e de Substituição Gerada",
@@ -45,11 +47,34 @@ FIN_NFSE = {"0": "NFS-e regular"}
 AMB_GER = {"1": "Prefeitura", "2": "Sistema Nacional NFS-e"}
 TP_AMB = {"1": "Produção", "2": "Homologação"}
 OP_SIMP = {"1": "Não Optante", "2": "Optante - Microempreendedor Individual (MEI)",
-           "3": "Optante - Microempresa ou Empresa de Pequeno Porte (ME/EPP)"}
+           "3": "Optante - Microempresa ou Empresa de Pequeno Porte (ME/EPP)",
+           "4": "Optante Pendente"}
+SIMPLES = ("2", "3", "4")      # opSimpNac que tem o bloco "Simples Nacional" (item 2.3.3)
 REG_AP_SN = {
     "1": "Regime de apuração dos tributos federais e municipal pelo Simples Nacional",
     "2": "Regime de apuração dos tributos federais pelo SN e ISSQN por fora do SN conforme respectiva legislação municipal do tributo",
     "3": "Regime de apuração dos tributos federais e municipal por fora do SN conforme respectivas legislações federal e municipal de cada tributo",
+}
+# Códigos criados pela NT 009 v1.02; o XSD 1.02 de 08/12/2026 ainda não os traz.
+REG_AP_IBSCBS_SN = {"1": "IBS e CBS apurados pelo SN",
+                    "2": "CBS apurada pelo SN e IBS apurado pelo regime regular",
+                    "3": "IBS e CBS apurados pelo regime regular"}
+_OBRA_SN = ("Prestação de serviços da área da construção civil relacionados nos subitens 7.02 "
+            "e 7.05 da lista anexa à LC 116/2003 - Anexo ")
+ATV_SN = {
+    "7": "Prestação de serviços, cessão de direitos, de uso ou de espaço com incidência do ISS, "
+         "tributados exclusivamente pelo Anexo III",
+    "8": "Prestação de serviços contábeis autorizados a pagar o ISS em valor fixo em guia do "
+         "Município - Anexo III",
+    "9": "Prestação de serviços - Sujeitos ao Fator \u201cR\u201d - Anexo III ou V",
+    "10": "Prestação de serviços de transporte municipal rodoviário, metroviário, ferroviário e "
+          "aquaviário de passageiros relacionados no subitem 16.01 da lista anexa à LC 116/2003 - Anexo III",
+    "11": "Locação de bens móveis e operações com serviços, bens imateriais e direitos, inclusive "
+          "com bens imóveis, sem incidência de ISS - Anexo III",
+    "12": _OBRA_SN + "III",
+    "13": _OBRA_SN + "IV",
+    "14": "Prestação de serviços - Anexo IV",
+    "90": "Operações não tributadas",
 }
 REG_ESP = {"0": "Nenhum", "1": "Ato Cooperado (Cooperativa)", "2": "Estimativa",
            "3": "Microempresa Municipal", "4": "Notário ou Registrador",
@@ -142,6 +167,12 @@ def _corta(texto: str, limite: int) -> str:
     return texto if len(texto) <= limite else texto[: limite - 3] + "..."
 
 
+def _soma(*valores: str) -> str:
+    """Soma os valores informados; "" quando nenhum veio no XML."""
+    informados = [Decimal(v) for v in valores if v]
+    return str(sum(informados)) if informados else ""
+
+
 # --------------------------------------------------------------------- desenho
 
 class _Folha:
@@ -185,6 +216,30 @@ class _Folha:
             s = s[:-1]
         return s + "..."
 
+    def quebrar(self, s: str, largura_cm: float = LARG - 0.1, tam=7) -> list[str]:
+        """Quebra pela largura medida na fonte: linha nenhuma precisa ser cortada no desenho."""
+        maximo = largura_cm * cm - 4
+        mede = lambda v: pdfmetrics.stringWidth(v, self.cont, tam)      # noqa: E731
+        linhas = []
+        for par in s.splitlines() or [""]:
+            atual = ""
+            for palavra in par.split():
+                junto = f"{atual} {palavra}" if atual else palavra
+                if mede(junto) <= maximo:
+                    atual = junto
+                    continue
+                if atual:
+                    linhas.append(atual)
+                atual = palavra
+                while mede(atual) > maximo:             # palavra maior que a linha
+                    k = len(atual) - 1
+                    while k > 1 and mede(atual[:k]) > maximo:
+                        k -= 1
+                    linhas.append(atual[:k])
+                    atual = atual[k:]
+            linhas.append(atual)
+        return linhas
+
     def campo(self, col: int, rotulo: str, valor: str, span: int = 1, y: float | None = None,
               alt: float = ALT_LINHA, rot_tam=6, rot_maiusc=False):
         y = self.y if y is None else y
@@ -212,6 +267,9 @@ class _Folha:
 
 # --------------------------------------------------------------------- leitura do XML
 
+_RAIZ = object()
+
+
 class _Xml:
     def __init__(self, raiz: etree._Element):
         self.inf = raiz.find("n:infNFSe", N)
@@ -219,9 +277,9 @@ class _Xml:
             raise ValueError("XML não é uma NFS-e (infNFSe ausente).")
         self.dps = self.inf.find("n:DPS/n:infDPS", N)
 
-    def t(self, caminho: str, base=None) -> str:
-        el = self.inf if base is None else base
-        if el is None:
+    def t(self, caminho: str, base=_RAIZ) -> str:
+        el = self.inf if base is _RAIZ else base
+        if el is None:                  # grupo ausente: não procurar o campo em infNFSe
             return ""
         return (el.findtext(caminho, namespaces=N) or "").strip()
 
@@ -273,11 +331,13 @@ def gerar_pdf(nfse_xml: bytes, marca_dagua: str = "", canhoto: bool = True) -> b
     _tomador(f, x)
     _destinatario(f, x)
     _intermediario(f, x)
-    _servico(f, x)
-    _issqn(f, x)
-    _federal(f, x)
-    _ibscbs(f, x)
-    _totais(f, x)
+    depois = (_issqn, _federal, _ibscbs, _simples, _totais)
+    medida = _Folha(canvas.Canvas(io.BytesIO(), pagesize=A4))     # só para medir a altura
+    for bloco in depois:
+        bloco(medida, x)
+    _servico(f, x, medida.y, canhoto)
+    for bloco in depois:
+        bloco(f, x)
     _complementares(f, x, canhoto)
     if canhoto:
         _canhoto(f, x, chave)
@@ -302,7 +362,7 @@ def _cabecalho(f: _Folha, x: _Xml):
     if logo.exists():
         f.c.drawImage(str(logo), 0.49 * cm, f._Y(0.44 + 0.81), width=4.00 * cm,
                       height=0.81 * cm, mask="auto", preserveAspectRatio=True)
-    f.texto(5.41, 0.70, "DANFSe v2.0", f.rot_b, 9, centro_w=10.19)
+    f.texto(5.41, 0.70, "DANFSe v2.1", f.rot_b, 9, centro_w=10.19)
     f.texto(5.41, 1.05, "Documento Auxiliar da NFS-e", f.rot_b, 9, centro_w=10.19)
     if x.d("n:tpAmb") == "2":
         f.texto(5.41, 1.40, "NFS-e SEM VALIDADE JURÍDICA", f.rot_b, 9, cor=VERMELHO, centro_w=10.19)
@@ -369,13 +429,20 @@ def _pessoa(f: _Folha, x: _Xml, titulo: str, el, com_im=True, nome_el=None, regi
     f.campo(2, "E-mail", x.t("n:email", el), span=2)
     f.nova_linha()
     if regime:
-        reg = x.no("n:prest/n:regTrib", x.dps)
-        f.campo(0, "Simples Nacional na Data de Competência",
-                _corta(OP_SIMP.get(x.t("n:opSimpNac", reg), ""), 40))
-        f.campo(1, "Regime de Apuração Tributária pelo SN",
-                _corta(REG_AP_SN.get(x.t("n:regApTribSN", reg), ""), 80), span=3)
-        f.nova_linha()
+        _regime_sn(f, x)
     f.linha_h(f.y)
+
+
+def _regime_sn(f: _Folha, x: _Xml):
+    """Linha do Simples Nacional no bloco do prestador (item 2.1.3)."""
+    reg = x.no("n:prest/n:regTrib", x.dps)
+    op, ap = x.t("n:opSimpNac", reg), x.t("n:regApTribSN", reg)
+    ibs = x.t("n:regApIBSCBSSN", reg)
+    f.campo(0, "Simples Nacional na Data de Competência", _corta(OP_SIMP.get(op, op), 40))
+    f.campo(1, "Regime de Apuração Tributária pelo SN", _corta(REG_AP_SN.get(ap, ap), 80), span=2)
+    f.campo(3, "Reg. Apur. Tributária pelo SN para IBS/CBS",
+            _corta(REG_AP_IBSCBS_SN.get(ibs, ibs), 40))
+    f.nova_linha()
 
 
 def _prestador(f: _Folha, x: _Xml):
@@ -402,12 +469,7 @@ def _prestador(f: _Folha, x: _Xml):
         f.campo(0, "Endereço", end, span=2)
         f.campo(2, "E-mail", x.t("n:email", emit) or x.t("n:email", prest), span=2)
         f.nova_linha()
-        reg = x.no("n:regTrib", prest)
-        f.campo(0, "Simples Nacional na Data de Competência",
-                _corta(OP_SIMP.get(x.t("n:opSimpNac", reg), ""), 40))
-        f.campo(1, "Regime de Apuração Tributária pelo SN",
-                _corta(REG_AP_SN.get(x.t("n:regApTribSN", reg), ""), 80), span=3)
-        f.nova_linha()
+        _regime_sn(f, x)
         f.linha_h(f.y)
     else:
         _pessoa(f, x, "Prestador / Fornecedor", src, regime=True)
@@ -442,7 +504,8 @@ def _intermediario(f: _Folha, x: _Xml):
     _pessoa(f, x, "Intermediário da Operação", interm)
 
 
-def _servico(f: _Folha, x: _Xml):
+def _servico(f: _Folha, x: _Xml, abaixo: float, canhoto: bool):
+    """abaixo: altura dos blocos entre o serviço e as informações complementares."""
     c_trib_nac = x.d("n:serv/n:cServ/n:cTribNac")
     c_trib_mun = x.d("n:serv/n:cServ/n:cTribMun")
     loc = x.d("n:serv/n:locPrest/n:cLocPrestacao")
@@ -461,16 +524,39 @@ def _servico(f: _Folha, x: _Xml):
     desc_trib = x.t("n:xTribMun") or x.t("n:xTribNac")
     f.texto(X0 + 0.05, f.y + 0.26, f.caber(_corta(desc_trib, 170), LARG - 0.1), f.cont, 7)
     f.y += 0.38
-    # Descrição do serviço: quebra em linhas (até 1300 caracteres)
-    desc = _corta(x.d("n:serv/n:cServ/n:xDescServ"), 1300)
+    atv = x.d("n:serv/n:cServ/n:cAtvSN")
+    if atv:                                                             # nota 6
+        f.campo(0, "Código da Atividade do Simples Nacional",
+                _corta(ATV_SN.get(atv.lstrip("0"), atv), 170), span=4)
+        f.nova_linha()
+    # Descrição do serviço (até 1300 caracteres): cresce no espaço que sobrar na página
     f.texto(X0 + 0.05, f.y + 0.24, "Descrição do Serviço", f.rot_b, 6)
-    linhas = []
-    for par in desc.splitlines() or [""]:
-        linhas += textwrap.wrap(par, 165) or [""]
-    for i, ln in enumerate(linhas[:14]):
-        f.texto(X0 + 0.05, f.y + 0.54 + i * 0.30, f.caber(ln, LARG - 0.1), f.cont, 7)
-    f.y += max(ALT_LINHA, 0.30 + 0.30 * len(linhas[:14]) + 0.08)
+    linhas = f.quebrar(_corta(x.d("n:serv/n:cServ/n:xDescServ"), 1300))
+    cabem = _linhas_descricao(f, x, len(linhas), abaixo, canhoto)
+    if cabem < len(linhas):
+        linhas = linhas[:cabem]
+        linhas[-1] = f.caber(linhas[-1] + "...", LARG - 0.1)
+    for i, ln in enumerate(linhas):
+        f.texto(X0 + 0.05, f.y + 0.54 + i * ALT_TEXTO, ln, f.cont, 7)
+    f.y += max(ALT_LINHA, 0.30 + ALT_TEXTO * len(linhas) + 0.08)
     f.linha_h(f.y)
+
+
+def _limite_texto(canhoto: bool) -> float:
+    """Última posição (cm) para uma linha das informações complementares."""
+    return (Y_CANHOTO if canhoto else FIM_PAGINA) - 0.10
+
+
+def _linhas_descricao(f: _Folha, x: _Xml, pedidas: int, abaixo: float, canhoto: bool) -> int:
+    """Divide o espaço livre entre a descrição do serviço e as informações complementares."""
+    partes = _partes_complementares(x)
+    cheias = len(_linhas_complementares(f, partes, 999)) + 1            # + totais aproximados
+    minimas = min(cheias, len(f.quebrar(_junta(partes, "..." if partes[0][1] else ""))) + 1)
+    # 0.38 sob a descrição + 0.39 do título + 0.35 até a primeira linha complementar
+    total = int((_limite_texto(canhoto) - f.y - 1.12 - abaixo) / ALT_TEXTO + 1e-6) + 1
+    if pedidas + cheias <= total:
+        return pedidas
+    return max(1, min(pedidas, max(total - cheias, total // 2), total - minimas))
 
 
 def _issqn(f: _Folha, x: _Xml):
@@ -500,13 +586,14 @@ def _issqn(f: _Folha, x: _Xml):
         f.nova_linha()
     tp_bm = x.t("n:valores/n:tpBM")
     v_bm = x.t("n:valores/n:vCalcBM")
-    v_dr = (x.t("n:valores/n:vCalcAjusteBCISSQN") or x.t("n:valores/n:vCalcDR")
-            or x.d("n:valores/n:vAjusteBC/n:vAjusteBCISSQN", "n:valores/n:vDedRed/n:vDR"))
+    # NT 008 v1.03.01: no 1.02 soma o ajuste informado na DPS com o calculado na NFS-e.
+    v_dr = (_soma(x.d("n:valores/n:vAjusteBC/n:vAjusteBCISSQN"), x.t("n:valores/n:vCalcAjusteBCISSQN"))
+            or x.t("n:valores/n:vCalcDR") or x.d("n:valores/n:vDedRed/n:vDR"))
     v_desc = x.d("n:valores/n:vDescCondIncond/n:vDescIncond")
     if tp_bm or v_bm or v_dr or v_desc:
         f.campo(0, "Benefício Municipal", TP_BM.get(tp_bm, tp_bm))
         f.campo(1, "Cálculo do BM", _moeda(v_bm))
-        f.campo(2, "Total Deduções/Reduções", _moeda(v_dr))
+        f.campo(2, "Total de Ajustes (Deduções/Reduções)", _moeda(v_dr))
         f.campo(3, "Desconto Incondicionado", _moeda(v_desc))
         f.nova_linha()
     f.campo(0, "BC ISSQN", _moeda(x.t("n:valores/n:vBC")))
@@ -519,15 +606,19 @@ def _issqn(f: _Folha, x: _Xml):
 
 def _federal(f: _Folha, x: _Xml):
     tf = x.no("n:valores/n:trib/n:tribFed", x.dps)
+    ret = x.t("n:piscofins/n:tpRetPisCofins", tf)
+    pis, cofins = x.t("n:piscofins/n:vPis", tf), x.t("n:piscofins/n:vCofins", tf)
+    retidas = x.t("n:vRetCSLL", tf)
+    if ret == "1":          # PIS/COFINS retidos: saem da apuração própria e entram nas retidas
+        retidas, pis, cofins = _soma(retidas, pis, cofins), "0", "0"
     f.titulo_bloco("Tributação Federal (exceto CBS)")
     f.campo(1, "IRRF", _moeda(x.t("n:vRetIRRF", tf)))
     f.campo(2, "Contribuição Previdenciária - Retida", _moeda(x.t("n:vRetCP", tf)))
-    f.campo(3, "Contribuições Sociais - Retidas", _moeda(x.t("n:vRetCSLL", tf)))
+    f.campo(3, "Contribuições Sociais - Retidas", _moeda(retidas))
     f.nova_linha()
-    if x.d("n:dCompet")[:4] <= "2026":                              # nota 6
-        f.campo(0, "PIS - Débito Apuração Própria", _moeda(x.t("n:piscofins/n:vPis", tf)))
-        f.campo(1, "COFINS - Débito Apuração Própria", _moeda(x.t("n:piscofins/n:vCofins", tf)))
-        ret = x.t("n:piscofins/n:tpRetPisCofins", tf)
+    if x.d("n:dCompet")[:4] <= "2026":                              # nota 7
+        f.campo(0, "PIS - Débito Apuração Própria", _moeda(pis))
+        f.campo(1, "COFINS - Débito Apuração Própria", _moeda(cofins))
         f.campo(2, "Descrição Contrib. Sociais - Retidas",
                 f"{ret} - {RET_PIS[ret]}" if ret in RET_PIS else "", span=2)
         f.nova_linha()
@@ -554,13 +645,14 @@ def _ibscbs(f: _Folha, x: _Xml):
     for c in (x.d("n:valores/n:vDescCondIncond/n:vDescIncond"), v("n:valores/n:vCalcReeRepRes"),
               v("n:valores/n:vCalcAjusteBCIBSCBS"), v("n:valores/n:vCalcAjusteBCLocImoveis"),
               x.t("n:valores/n:vISSQN"), x.d("n:valores/n:trib/n:tribFed/n:piscofins/n:vPis"),
-              x.d("n:valores/n:trib/n:tribFed/n:piscofins/n:vCofins")):
+              x.d("n:valores/n:trib/n:tribFed/n:piscofins/n:vCofins"),
+              x.d("n:valores/n:vAjusteBC/n:vAjusteBCIBSCBSComExt")):        # pode ser negativo
         if c:
             soma += Decimal(c)
     red = " / ".join(_perc(v(f"n:valores/n:{g_}/n:{c}")) or "-" for g_, c in
                      (("uf", "pRedAliqUF"), ("mun", "pRedAliqMun"), ("fed", "pRedAliqCBS")))
-    f.campo(0, "Exclusões e Reduções da Base de Cálculo", _moeda(str(soma)))
-    f.campo(1, "Base de Cálculo Após Exclusões e Reduções", _moeda(v("n:valores/n:vBC")))
+    f.campo(0, "Ajustes da Base de Cálculo", _moeda(str(abs(soma))))           # sem o sinal (NT)
+    f.campo(1, "Base de Cálculo Após Ajustes", _moeda(v("n:valores/n:vBC")))
     f.campo(2, "Red. Alíquota IBS / Red. Alíquota CBS", red)
     f.campo(3, "Alíquota - IBS UF / IBS Mun",
             f"{_perc(v('n:valores/n:uf/n:pIBSUF')) or '-'} / {_perc(v('n:valores/n:mun/n:pIBSMun')) or '-'}")
@@ -578,6 +670,25 @@ def _ibscbs(f: _Folha, x: _Xml):
     f.linha_h(f.y)
 
 
+def _simples(f: _Folha, x: _Xml):
+    """Bloco "Simples Nacional" (item 2.1.11); suprimido para não optante (item 2.3.3)."""
+    if x.d("n:prest/n:regTrib/n:opSimpNac") not in SIMPLES:
+        return
+    g = x.no("n:IBSCBS")
+    aliq_ibs, v_ibs, aliq_cbs, v_cbs = (x.t(f"n:totCIBS/n:gTribSN/n:{c}", g)
+                                        for c in ("pIBSSN", "vIBSSN", "pCBSSN", "vCBSSN"))
+    f.titulo_bloco("Simples Nacional")
+    f.campo(1, "Receita Bruta no Simples Nacional", _moeda(x.t("n:valores/n:vReceitaBrutaSN", g)))
+    f.nova_linha()
+    if aliq_ibs or v_ibs or aliq_cbs or v_cbs:                          # nota 6
+        f.campo(0, "Alíq. Total do IBS no Simples Nacional", _perc(aliq_ibs))
+        f.campo(1, "Valor Apurado do IBS no Simples Nacional", _moeda(v_ibs))
+        f.campo(2, "Alíq. da CBS no Simples Nacional", _perc(aliq_cbs))
+        f.campo(3, "Valor Apurado da CBS no Simples Nacional", _moeda(v_cbs))
+        f.nova_linha()
+    f.linha_h(f.y)
+
+
 def _totais(f: _Folha, x: _Xml):
     g = x.no("n:IBSCBS")
     ibs = x.t("n:totCIBS/n:gIBS/n:vIBSTot", g)
@@ -592,8 +703,10 @@ def _totais(f: _Folha, x: _Xml):
     f.campo(0, "Total das Retenções (ISSQN / Federais)", _moeda(x.t("n:valores/n:vTotalRet")))
     f.campo(1, "Valor Líquido da NFS-e", _moeda(x.t("n:valores/n:vLiq")))
     f.campo(2, "Total do IBS/CBS", _moeda(tot_ibscbs))
-    # Sem grupo IBSCBS o DANFSe oficial (API do ADN) imprime R$ 0,00; mantém igual.
-    f.campo(3, "Valor Líquido da NFS-e + IBS/CBS", _moeda(x.t("n:totCIBS/n:vTotNF", g) or "0"))
+    # NT 008 v1.03: sem o grupo IBSCBS na DPS, este campo repete o valor líquido.
+    total_nf = (x.t("n:totCIBS/n:vTotNF", g) if x.no("n:IBSCBS", x.dps) is not None
+                else x.t("n:valores/n:vLiq"))
+    f.campo(3, "Valor Líquido da NFS-e + IBS/CBS", _moeda(total_nf))
     f.nova_linha(0.67)
     f.linha_h(f.y)
 
@@ -601,6 +714,8 @@ def _totais(f: _Folha, x: _Xml):
 def _totais_aproximados(x: _Xml) -> str:
     tt = x.no("n:valores/n:trib/n:totTrib", x.dps)
     fed = est = mun = "-"
+    if tt is not None and tt.find("n:pTotTribSN", N) is not None:      # nota 12
+        return f"Alíquota no Simples Nacional: {_perc(x.t('n:pTotTribSN', tt)) or '-'}"
     if tt is not None:
         if tt.find("n:vTotTrib", N) is not None:
             fed, est, mun = (_moeda(x.t(f"n:vTotTrib/n:{c}", tt)) or "-"
@@ -612,42 +727,89 @@ def _totais_aproximados(x: _Xml) -> str:
             f"Estaduais: {est}; Municipais: {mun};")
 
 
-def _complementares(f: _Folha, x: _Xml, canhoto: bool):
+def _valores_de(base, *caminhos: str) -> str:
+    """Valores (sem repetir) dos caminhos, separados por vírgula; há grupos que repetem."""
+    if base is None:
+        return ""
+    achados = ((e.text or "").strip() for c in caminhos for e in base.findall(c, N))
+    return ", ".join(dict.fromkeys(v for v in achados if v))
+
+
+def _partes_complementares(x: _Xml) -> list[tuple[str, str]]:
+    """(rótulo, valor) na ordem da NT (notas 8 a 11). A primeira é sempre o xInfComp."""
     ic = x.no("n:serv/n:infoCompl", x.dps)
-    partes = []
-    for rot, val in (
-            ("Inf. Cont.:", x.t("n:xInfComp", ic)),
-            ("NFS-e Subst.:", x.d("n:subst/n:chSubstda")),
-            ("Doc. Ref.:", x.t("n:docRef", ic)),
-            ("Cod. Obra:", x.d("n:serv/n:obra/n:cObra")),
-            ("Insc. Imob.:", x.d("n:serv/n:obra/n:inscImobFisc", "n:IBSCBS/n:imovel/n:inscImobFisc")
-             or ", ".join(e.text or "" for e in (x.dps.findall(             # 1.02: até 99 unidades
-                 "n:IBSCBS/n:imovel/n:gUnidImob/n:inscImobFisc", N) if x.dps is not None else []))),
-            ("Cod. Evt.:", x.d("n:serv/n:atvEvento/n:idAtvEvt")),
-            ("Doc. Tec.:", x.t("n:idDocTec", ic)),
-            ("Núm. Ped.:", x.t("n:xPed", ic)),
-            ("Item Ped.:", ", ".join(e.text or "" for e in (ic.findall("n:gItemPed/n:xItemPed", N)
-                                                            if ic is not None else []))),
-            ("Inf. A. T. Mun.:", x.t("n:xOutInf"))):
-        if val:
-            partes.append(f"{rot} {val}")
-    texto = _corta(" | ".join(partes), 1997)
+    obra = x.no("n:serv/n:obra", x.dps)
+    imovel = x.no("n:IBSCBS/n:imovel", x.dps)
+
+    def do_imovel(c):                       # no 1.02 fica em gUnidImob (até 99 unidades)
+        return _valores_de(imovel, f"n:{c}", f"n:gUnidImob/n:{c}")
+
+    cep_obra = _valores_de(obra, "n:end/n:CEP")
+    inscricoes = ", ".join(dict.fromkeys(v for v in (_valores_de(obra, "n:inscImobFisc"),
+                                                     do_imovel("inscImobFisc")) if v))
+    return [
+        ("Inf. Cont.:", x.t("n:xInfComp", ic)),
+        ("NFS-e Subst.:", x.d("n:subst/n:chSubstda")),
+        ("Doc. Ref.:", x.t("n:docRef", ic)),
+        ("Inf. Obra - Cód. Obra:", _valores_de(obra, "n:cObra")),
+        ("Inf. Obra - CIB:", _valores_de(obra, "n:cCIB")),
+        ("Inf. Obra - CEP:", _cep(cep_obra)),
+        ("Inf. Obra - CEP Ext.:", _valores_de(obra, "n:end/n:endExt/n:cEndPost")),
+        ("Inf. Imóvel - CIB:", do_imovel("cCIB")),
+        ("Inf. Imóvel - CEP:", ", ".join(_cep(v) for v in do_imovel("end/n:CEP").split(", ") if v)),
+        ("Insc. Imob.:", inscricoes),
+        ("Cod. Evt.:", x.d("n:serv/n:atvEvento/n:idAtvEvt")),
+        ("Doc. Tec.:", x.t("n:idDocTec", ic)),
+        ("Núm. Ped.:", x.t("n:xPed", ic)),
+        ("Item Ped.:", _valores_de(ic, "n:gItemPed/n:xItemPed")),
+        ("Inf. A. T. Mun.:", x.t("n:xOutInf")),
+    ]
+
+
+def _junta(partes: list[tuple[str, str]], inf_cont: str) -> str:
+    return " | ".join(f"{rot} {val}" for rot, val in [(partes[0][0], inf_cont), *partes[1:]] if val)
+
+
+def _linhas_complementares(f: _Folha, partes: list[tuple[str, str]], maximo: int) -> list[str]:
+    """Linhas do texto complementar: se faltar espaço, abrevia o xInfComp antes dos demais."""
+    def linhas_de(inf_cont):
+        texto = _junta(partes, inf_cont)
+        return f.quebrar(_corta(texto, 1997)) if texto else []
+
+    def cabe(inf_cont):
+        return len(_junta(partes, inf_cont)) <= 1997 and len(linhas_de(inf_cont)) <= maximo
+
+    inf_cont = partes[0][1]
+    if inf_cont and not cabe(inf_cont):
+        menor, maior = 0, len(inf_cont) - 1
+        while menor < maior:
+            meio = (menor + maior + 1) // 2
+            if cabe(inf_cont[:meio].rstrip() + "..."):
+                menor = meio
+            else:
+                maior = meio - 1
+        inf_cont = inf_cont[:menor].rstrip() + "..."
+    linhas = linhas_de(inf_cont)
+    if len(linhas) > maximo:
+        linhas = linhas[:max(maximo, 0)]
+        if linhas:
+            linhas[-1] = f.caber(linhas[-1] + "...", LARG - 0.1)
+    return linhas
+
+
+def _complementares(f: _Folha, x: _Xml, canhoto: bool):
     f.caixa(X0, f.y, LARG, 0.39, fundo=CINZA, borda=False)
     f.texto(X0 + 0.05, f.y + 0.28, "INFORMAÇÕES COMPLEMENTARES", f.rot_b, 7)
     f.y += 0.39
     f.linha_h(f.y)
-    linhas = []
-    for par in texto.splitlines():
-        linhas += textwrap.wrap(par, 165) or [""]
-    linhas.append(_totais_aproximados(x))
     y = f.y + 0.35
-    limite = (28.10 if canhoto else 29.30) - 0.15
-    for ln in linhas:
-        if y > limite:
-            break
+    cabem = int((_limite_texto(canhoto) - y) / ALT_TEXTO + 1e-6) + 1
+    # A linha dos totais aproximados é fixa: o resto se ajusta ao que sobra.
+    linhas = _linhas_complementares(f, _partes_complementares(x), cabem - 1)
+    for ln in [*linhas, _totais_aproximados(x)]:
         f.texto(X0 + 0.05, y, f.caber(ln, LARG - 0.1), f.cont, 7)
-        y += 0.30
-    f.y = 28.10 if canhoto else 29.40
+        y += ALT_TEXTO
+    f.y = Y_CANHOTO if canhoto else FIM_PAGINA
 
 
 def _canhoto(f: _Folha, x: _Xml, chave: str):

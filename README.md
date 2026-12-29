@@ -9,7 +9,7 @@ direto nas APIs do governo, sem provedor intermediário:
   cancelamento (evento 101101), parâmetros municipais.
 - **ADN (Ambiente de Dados Nacional)**: distribuição por NSU das notas **emitidas e recebidas**
   e eventos.
-- **DANFSe** gerado no próprio app, conforme a NT 008/2026 (a API do governo foi suspensa).
+- **DANFSe** v2.1 gerado no próprio app, conforme a NT 008 v1.03 (a API do governo foi suspensa).
 
 Leiautes **DPS 1.01** (XSD de 09/02/2026) e **1.02** (NT 009, XSD de 08/12/2026), este com
 **CNPJ alfanumérico**; o programa escolhe o leiaute sozinho. Começa em **Produção Restrita**;
@@ -178,6 +178,9 @@ mostram a nota do primeiro envio em vez de emitir outra.
   destinatário diferente do tomador, ajustes da base de cálculo e notas de crédito/débito.
 - Substituição de NFS-e pela interface (o modelo `DPS.ch_substituida` já existe).
 - Tomador estrangeiro, intermediário, obra e retenções federais não têm campo na tela.
+- DANFSe: os campos do Simples Nacional criados pela NT 009 v1.02 (`regApIBSCBSSN`, `cAtvSN`,
+  `vReceitaBrutaSN`, `gTribSN`) ainda não estão no XSD 1.02 (08/12/2026); até lá saem com "-" ou a
+  linha é suprimida. O "DANFSe Especial" (locações, imóveis, condomínios) não é gerado.
 
 ## Referências
 
